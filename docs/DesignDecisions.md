@@ -21,6 +21,13 @@ oder in die zuständige Detail-Spezifikation übernommen.
 
 ## Entscheidungen
 
+### DD-002 – Niedliche, gut lesbare 3D-Prototypwelt
+- Datum: 2026-12-14
+- Status: Gültig
+- Entscheidung: Die 3D-Prototypwelt erhält einen niedlichen, einfachen Low-Poly-Look. Gebäude, Einheiten, Bäume, Steine und Karte sollen sauber gestaltet und auf den ersten Blick lesbar sein. Territoriumsgrenzen sollen durch sichtbare Pfosten am Rand erkennbar sein.
+- Betrifft: GDD §7.4, §16.1
+- Ersetzt: Keine; konkretisiert DD-001 für die 3D-Welt.
+
 ### DD-001 – Lesbare Prototypvisualisierung
 - Datum: 2026-12-14
 - Status: Gültig

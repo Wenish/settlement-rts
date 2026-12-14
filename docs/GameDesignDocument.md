@@ -5,7 +5,7 @@
 |---|---|
 | Project | Settlement RTS |
 | Studio | Voxel Core Lab GmbH |
-| Version | 0.3 |
+| Version | 0.4 |
 | Status | Initial Game Design |
 | Genre | Settlement Building / Real-Time Strategy |
 | Platform | PC |
@@ -744,6 +744,9 @@ Die Darstellung verwendet unter anderem:
 - Grenzmarkierungen
 - Minimap-Darstellung
 - Bauplatzvalidierung
+
+Im 3D-Prototyp sind Pfosten am Rand des Territoriums
+sichtbar und als Grenzmarkierungen lesbar (DD-002).
 
 ---
 
@@ -1647,7 +1650,9 @@ Tickrate der Spielsimulation eingeschränkt werden.
 
 ## 16.1 Visual Style
 
-Die konkrete visuelle Ausrichtung ist noch offen.
+Der endgültige Art Style ist noch offen. Für die
+3D-Prototypwelt gilt ein niedlicher, einfacher
+Low-Poly-Look (DD-002).
 
 Das Spiel soll eine eigenständige, stilisierte
 Darstellung einer antiken römischen Welt besitzen.
@@ -1662,6 +1667,10 @@ Grundlegende Anforderungen:
 - Sichtbare Arbeitsprozesse
 - Charmante statt fotorealistische Darstellung
 - Verständliche Spielerfarben
+
+Gebäude, Einheiten, Bäume, Steine und Karte sollen
+bereits im Prototyp sauber gestaltet und auf den
+ersten Blick lesbar sein.
 
 ## 16.2 Buildings
 
@@ -2615,3 +2624,4 @@ Dokumenten spezifiziert.
 | 0.1 | Initial Game Design |
 | 0.2 | Added modern unit control, tactical gameplay, responsiveness requirements and descriptive working title |
 | 0.3 | Added prototype readability requirement (DD-001) |
+| 0.4 | Defined cute low-poly prototype direction and visible territory posts (DD-002) |
