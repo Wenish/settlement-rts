@@ -592,17 +592,138 @@ public class SimulationTests
     }
 
     [Fact]
-    public void MediumAiUsesCommandsToRecruitAndAttack()
+    public void MediumAiRunsEconomyRecruitmentDefenseAndAttackPhasesThroughCommands()
     {
-        var simulation = CreateMatch();
-        simulation.AddEntity(EntityKind.Headquarters, 1, new Vec2(5, 5));
-        simulation.AddEntity(EntityKind.Headquarters, 2, new Vec2(40, 40));
-        var barracks = simulation.AddEntity(EntityKind.Barracks, 2, new Vec2(35, 35));
-        barracks.Inventory.Add(ResourceType.Swords, 2);
-        simulation.AddEntity(EntityKind.Settler, 2, new Vec2(34, 35));
-        var ai = new MediumAi(simulation, 2);
-        ai.Advance(1);
-        Assert.True(barracks.Inventory.Get(ResourceType.Swords) >= 0);
+        var configuration = new MatchConfiguration(64, 64, 41, MatchMode.HumanVsAi,
+        [
+            new MatchPlayerSetup(1, "Human", true, 1, new Vec2(4, 4)),
+            new MatchPlayerSetup(2, "AI", false, 2, new Vec2(56, 56)),
+        ], 1);
+        var simulation = MatchFactory.Create(configuration);
+        var threat = simulation.AddEntity(EntityKind.Swordsman, 1, new Vec2(53, 55));
+        var aiPlayer = simulation.Players[2];
+        var initialTerritory = Enumerable.Range(0, simulation.Height)
+            .Sum(y => Enumerable.Range(0, simulation.Width).Count(x => simulation.GetTerritory(x, y) == 2));
+        var sawmillBuilt = false;
+        var defended = false;
+        var attacked = false;
+
+        for (var tick = 0; tick < 5000 && simulation.State == MatchState.Running; tick++)
+        {
+            simulation.AdvanceTick();
+            sawmillBuilt |= simulation.Entities.Values.Any(entity =>
+                entity.OwnerPlayerId == 2 && entity.Kind == EntityKind.Sawmill);
+            defended |= simulation.Entities.Values.Any(entity =>
+                entity.OwnerPlayerId == 2 && entity.AttackTargetId == threat.Id);
+            attacked |= simulation.Entities.Values.Any(entity =>
+                entity.OwnerPlayerId == 2 && entity.Kind is EntityKind.Swordsman or EntityKind.Archer &&
+                entity.AttackTargetId == simulation.Entities.Values.FirstOrDefault(target =>
+                    target.OwnerPlayerId == 1 && target.Kind == EntityKind.Headquarters)?.Id);
+            var sawmill = simulation.Entities.Values.FirstOrDefault(entity =>
+                entity.OwnerPlayerId == 2 && entity.Kind == EntityKind.Sawmill);
+            var producedPlanks = sawmill is not null &&
+                (sawmill.Inventory.Get(ResourceType.Planks) > 0 ||
+                 simulation.TransportJobs.Values.Any(job => job.OwnerPlayerId == 2 &&
+                     job.SourceEntityId == sawmill.Id && job.ResourceType == ResourceType.Planks));
+            if (sawmillBuilt && defended && attacked && producedPlanks) break;
+        }
+
+        Assert.True(sawmillBuilt);
+        Assert.Contains(simulation.Entities.Values, entity =>
+            entity.OwnerPlayerId == 2 && entity.Kind == EntityKind.Woodcutter);
+        Assert.Contains(simulation.Entities.Values, entity =>
+            entity.OwnerPlayerId == 2 && entity.Kind == EntityKind.Stonecutter);
+        Assert.Contains(simulation.Entities.Values, entity =>
+            entity.OwnerPlayerId == 2 && entity.Kind == EntityKind.Barracks);
+        Assert.Contains(simulation.Entities.Values, entity =>
+            entity.OwnerPlayerId == 2 && entity.Kind == EntityKind.GuardTower);
+        Assert.Contains(simulation.Entities.Values, entity =>
+            entity.OwnerPlayerId == 2 && entity.Kind == EntityKind.Residence);
+        Assert.True(simulation.Players[2].ProfessionPopulation.GetValueOrDefault(Profession.Sawmiller) > 0);
+        var soldierCount = simulation.Entities.Values.Count(entity =>
+            entity.OwnerPlayerId == 2 && entity.Kind is EntityKind.Swordsman or EntityKind.Archer);
+        var aiBarracks = simulation.Entities.Values.FirstOrDefault(entity =>
+            entity.OwnerPlayerId == 2 && entity.Kind == EntityKind.Barracks);
+        Assert.True(soldierCount >= 3,
+            $"tick={simulation.Tick}, state={simulation.State}, free={simulation.Players[2].FreePopulationCount}, " +
+            $"swords={aiBarracks?.Inventory.Get(ResourceType.Swords)}");
+        Assert.True(defended);
+        Assert.True(attacked);
+        var expandedTerritory = Enumerable.Range(0, simulation.Height)
+            .Sum(y => Enumerable.Range(0, simulation.Width).Count(x => simulation.GetTerritory(x, y) == 2));
+        Assert.True(expandedTerritory > initialTerritory);
+        Assert.Contains(simulation.TransportJobs.Values, job =>
+            job.OwnerPlayerId == 2 && job.State == TransportJobState.Completed);
+        var sawmillId = simulation.Entities.Values.Single(entity =>
+            entity.OwnerPlayerId == 2 && entity.Kind == EntityKind.Sawmill).Id;
+        Assert.True(simulation.Entities[sawmillId].Inventory.Get(ResourceType.Planks) > 0 ||
+                    simulation.TransportJobs.Values.Any(job =>
+                        job.OwnerPlayerId == 2 && job.SourceEntityId == sawmillId &&
+                        job.ResourceType == ResourceType.Planks));
+        Assert.False(aiPlayer.IsDefeated);
+    }
+
+    [Fact]
+    public void MatchTypesInitializeTeamsAndHeadquartersAndCanRestartOrReplayResults()
+    {
+        var humanMatch = MatchFactory.CreateHumanVsHuman(seed: 77);
+        var humanAiMatch = MatchFactory.CreateHumanVsAi(seed: 77);
+        var aiMatch = MatchFactory.CreateAiVsAi(seed: 77);
+        Assert.All([humanMatch, humanAiMatch, aiMatch], match =>
+        {
+            Assert.Equal(MatchState.Running, match.State);
+            Assert.Equal(2, match.Players.Count);
+            Assert.Equal(2, match.Entities.Values.Count(entity => entity.Kind == EntityKind.Headquarters));
+            Assert.Equal(2, match.Teams.Count);
+        });
+        Assert.All(humanMatch.Players.Values, player => Assert.True(player.IsHuman));
+        Assert.Equal(1, humanAiMatch.Players.Values.Count(player => player.IsHuman));
+        Assert.All(aiMatch.Players.Values, player => Assert.False(player.IsHuman));
+
+        var slots = new[]
+        {
+            new MatchPlayerSetup(1, "Ally A", false, 7, new Vec2(4, 4)),
+            new MatchPlayerSetup(2, "Ally B", false, 7, new Vec2(28, 28)),
+            new MatchPlayerSetup(3, "Opponent", false, 8, new Vec2(56, 56)),
+        };
+        var teamMatch = MatchFactory.Create(new MatchConfiguration(64, 64, 78, MatchMode.AiVsAi, slots));
+        Assert.Equal([1, 2], teamMatch.Teams[7].PlayerIds);
+        var defeatedHq = teamMatch.Entities.Values.Single(entity =>
+            entity.Kind == EntityKind.Headquarters && entity.OwnerPlayerId == 3);
+        Assert.True(teamMatch.RemoveEntity(defeatedHq.Id));
+        teamMatch.AdvanceTick();
+        Assert.Equal(MatchState.Finished, teamMatch.State);
+        Assert.Equal(7, teamMatch.Result!.WinningTeamId);
+
+        var humanVsHuman = MatchFactory.CreateHumanVsHuman(seed: 79);
+        var enemyHq = humanVsHuman.Entities.Values.Single(entity =>
+            entity.Kind == EntityKind.Headquarters && entity.OwnerPlayerId == 2);
+        var attackers = new[]
+        {
+            new Vec2(54, 54), new Vec2(54, 55), new Vec2(55, 54), new Vec2(53, 55),
+            new Vec2(55, 53), new Vec2(52, 55), new Vec2(55, 52), new Vec2(54, 53),
+            new Vec2(53, 54), new Vec2(52, 54),
+        }.Select(position => humanVsHuman.AddEntity(EntityKind.Swordsman, 1, position)).ToArray();
+        Assert.True(humanVsHuman.SubmitCommand(new AttackTargetCommand(1,
+            attackers.Select(unit => unit.Id).ToArray(), enemyHq.Id)));
+        for (var tick = 0; tick < 500 && humanVsHuman.State == MatchState.Running; tick++)
+            humanVsHuman.AdvanceTick();
+
+        var result = humanVsHuman.Result;
+        Assert.NotNull(result);
+        Assert.Equal(1, result!.WinningTeamId);
+        Assert.True(humanVsHuman.Players[2].IsDefeated);
+        Assert.Equal(MatchState.Finished, humanVsHuman.State);
+        var replay = result.Replay();
+        Assert.Equal(MatchState.Running, replay.State);
+        Assert.Equal(result.Configuration.Seed, replay.Seed);
+        Assert.Equal(2, replay.Entities.Values.Count(entity => entity.Kind == EntityKind.Headquarters));
+
+        Assert.True(humanVsHuman.Restart());
+        Assert.Equal(MatchState.Running, humanVsHuman.State);
+        Assert.Null(humanVsHuman.Result);
+        Assert.Single(humanVsHuman.ResultHistory);
+        Assert.Equal(0, humanVsHuman.Tick);
     }
 
     [Fact]

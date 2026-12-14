@@ -8,7 +8,11 @@ public sealed class GameSimulation
     private readonly Dictionary<int, Team> _teams = new();
     private readonly Dictionary<int, TransportJob> _transportJobs = new();
     private readonly Queue<(int EntityId, int Version)> _pathRequests = new();
-    private readonly Random _random;
+    private Random _random;
+    private readonly List<MediumAi> _aiControllers = new();
+    private readonly List<MatchResult> _resultHistory = new();
+    private MatchConfiguration? _matchConfiguration;
+    private bool _hasHeadquarters;
     private readonly int[,] _territory;
     private readonly bool[,] _terrainBlocked;
     private readonly bool[,] _blocked;
@@ -24,6 +28,9 @@ public sealed class GameSimulation
     public IReadOnlyDictionary<int, Player> Players => _players;
     public IReadOnlyDictionary<int, Team> Teams => _teams;
     public IReadOnlyDictionary<int, TransportJob> TransportJobs => _transportJobs;
+    public MatchResult? Result { get; private set; }
+    public IReadOnlyList<MatchResult> ResultHistory => _resultHistory.AsReadOnly();
+    public MatchConfiguration? Configuration => _matchConfiguration;
     public int Seed { get; }
 
     public GameSimulation(int width = 64, int height = 64, int seed = 12345)
@@ -56,6 +63,75 @@ public sealed class GameSimulation
         State = MatchState.Configuring;
     }
 
+    internal void InitializeMatch(MatchConfiguration configuration)
+    {
+        MatchFactory.Validate(configuration);
+        _matchConfiguration = configuration;
+        _entities.Clear();
+        _players.Clear();
+        _teams.Clear();
+        _transportJobs.Clear();
+        _pathRequests.Clear();
+        _aiControllers.Clear();
+        Array.Clear(_territory);
+        Array.Clear(_terrainBlocked);
+        Array.Clear(_blocked);
+        _nextEntityId = 1;
+        _nextJobId = 1;
+        Tick = 0;
+        Result = null;
+        _hasHeadquarters = false;
+        _random = new Random(configuration.Seed);
+
+        foreach (var slot in configuration.Players.OrderBy(player => player.Id))
+            AddPlayer(slot.Id, slot.Name, slot.IsHuman, slot.TeamId);
+        foreach (var slot in configuration.Players.OrderBy(player => player.Id))
+        {
+            var hq = AddEntity(EntityKind.Headquarters, slot.Id, slot.StartingPosition);
+            hq.Inventory.Add(ResourceType.Planks, 48);
+            hq.Inventory.Add(ResourceType.Stone, 28);
+            hq.Inventory.Add(ResourceType.Swords, 12);
+            hq.Inventory.Add(ResourceType.Bows, 8);
+
+            for (var index = 0; index < 8; index++)
+            {
+                var settler = AddEntity(EntityKind.Settler, slot.Id,
+                    new Vec2(slot.StartingPosition.X + 1.5 + index % 3,
+                        slot.StartingPosition.Y + 4.5 + index / 3));
+                settler.Inventory.Add(ResourceType.Axe, 1);
+                settler.Inventory.Add(ResourceType.Pickaxe, 1);
+                settler.Inventory.Add(ResourceType.Hammer, 1);
+                settler.Inventory.Add(ResourceType.Scythe, 1);
+            }
+            for (var index = 0; index < 2; index++)
+                AddEntity(EntityKind.Carrier, slot.Id,
+                    new Vec2(slot.StartingPosition.X + 1.5 + index * 1.5,
+                        slot.StartingPosition.Y + 3.5));
+
+            var xDirection = slot.StartingPosition.X < Width * 0.5 ? 1 : -1;
+            var yDirection = slot.StartingPosition.Y < Height * 0.5 ? 1 : -1;
+            AddEntity(EntityKind.Tree, 0, ClampResourcePosition(slot.StartingPosition +
+                new Vec2(xDirection * 7, yDirection * 2)));
+            AddEntity(EntityKind.Tree, 0, ClampResourcePosition(slot.StartingPosition +
+                new Vec2(xDirection * 4, yDirection * 8)));
+            AddEntity(EntityKind.StoneDeposit, 0, ClampResourcePosition(slot.StartingPosition +
+                new Vec2(xDirection * 7, yDirection * 7)));
+        }
+        Start();
+        foreach (var slot in configuration.Players.Where(player => !player.IsHuman).OrderBy(player => player.Id))
+            _aiControllers.Add(new MediumAi(this, slot.Id, configuration.AiDecisionIntervalTicks));
+    }
+
+    private Vec2 ClampResourcePosition(Vec2 position) =>
+        new(Math.Clamp(position.X, 1, Width - 2), Math.Clamp(position.Y, 1, Height - 2));
+
+    public bool Restart()
+    {
+        if (_matchConfiguration is null) return false;
+        InitializeMatch(_matchConfiguration);
+        return true;
+    }
+
     public Entity AddEntity(EntityKind kind, int owner, Vec2 position, int? health = null)
     {
         var maxHealth = health ??
@@ -74,6 +150,7 @@ public sealed class GameSimulation
                 : Profession.None,
         };
         _entities[entity.Id] = entity;
+        if (kind == EntityKind.Headquarters) _hasHeadquarters = true;
         if (_players.TryGetValue(owner, out var player) && entity.Profession != Profession.None)
             player.ChangePopulation(entity.Profession, 1);
         if (BuildingDefinitions.All.ContainsKey(kind))
@@ -592,6 +669,7 @@ public sealed class GameSimulation
     {
         if (State != MatchState.Running) return;
         Tick++;
+        foreach (var ai in _aiControllers) ai.Advance();
         ProcessPathRequests();
         UpdateMovement();
         UpdateConstruction();
@@ -1156,18 +1234,44 @@ public sealed class GameSimulation
 
     private void UpdateVictory()
     {
-        var headquartersExist = _entities.Values.Any(e => e.Kind == EntityKind.Headquarters);
-        if (!headquartersExist) return;
-        foreach (var player in _players.Values)
+        if (!_hasHeadquarters) return;
+        foreach (var player in _players.Values.OrderBy(player => player.Id))
         {
             if (!_entities.Values.Any(e => e.OwnerPlayerId == player.Id &&
                                            e.Kind == EntityKind.Headquarters))
                 player.IsDefeated = true;
         }
-        var remainingTeams = _players.Values.Where(p => !p.IsDefeated).Select(p => p.TeamId).Distinct().ToList();
-        if (remainingTeams.Count <= 1 && _teams.Count > 1)
-            State = MatchState.Finished;
+        var remainingTeams = _players.Values.Where(player => !player.IsDefeated)
+            .Select(player => player.TeamId).Distinct().Order().ToArray();
+        if (remainingTeams.Length > 1) return;
+
+        var winner = remainingTeams.Length == 1 ? remainingTeams[0] : (int?)null;
+        var result = new MatchResult(
+            _matchConfiguration ?? CreateAdHocResultConfiguration(),
+            Tick,
+            winner,
+            winner is null
+                ? Array.AsReadOnly(Array.Empty<int>())
+                : Array.AsReadOnly(_players.Values.Where(player => !player.IsDefeated && player.TeamId == winner)
+                    .Select(player => player.Id).Order().ToArray()),
+            Array.AsReadOnly(_players.Values.OrderBy(player => player.Id).Select(player => new MatchPlayerResult(
+                player.Id,
+                player.IsDefeated,
+                _entities.Values.Count(entity => entity.OwnerPlayerId == player.Id &&
+                                                  UnitDefinitions.All.ContainsKey(entity.Kind)),
+                _entities.Values.Count(entity => entity.OwnerPlayerId == player.Id &&
+                                                  BuildingDefinitions.All.ContainsKey(entity.Kind))))
+                .ToArray()));
+        Result = result;
+        _resultHistory.Add(result);
+        State = MatchState.Finished;
     }
+
+    private MatchConfiguration CreateAdHocResultConfiguration() =>
+        new(Width, Height, Seed, MatchMode.HumanVsHuman,
+            _players.Values.OrderBy(player => player.Id).Select((player, index) =>
+                new MatchPlayerSetup(player.Id, player.Name, true, player.TeamId,
+                    index == 0 ? new Vec2(4, 4) : new Vec2(Width - 8, Height - 8))).ToArray());
 
     public Snapshot CreateSnapshot() => new(Tick,
         _entities.Values.Select(e => new EntitySnapshot(

@@ -2,7 +2,7 @@
 
 Status: active
 Created: 2026-12-14 · Updated: 2026-12-14
-Next step: Implement WP-4 Medium AI and match lifecycle.
+Next step: Implement WP-5 protocol and local multiplayer.
 
 ## Goal
 
@@ -99,13 +99,19 @@ Result:
 - Verification: `dotnet test SettlementRTS.slnx --nologo` — passed, 34 tests.
 - Leftovers: none for WP-3.
 
-### WP-4 Medium AI and match lifecycle [ ]
+### WP-4 Medium AI and match lifecycle [x]
 Depends on: WP-2, WP-3
 Agent: task-worker
 Files: `src/SettlementRTS.Simulation/**`, `tests/SettlementRTS.Tests/**`
 Do: Implement complete Medium AI economy/military decisions and human/AI match initialization, defeat, winner, and restart flows.
 Check: match-to-victory test and AI loop test.
 Result:
+- Added command-driven Medium AI economy, workforce, production/logistics, expansion, defense, recruitment, and coordinated attacks.
+- Added seeded human-v-human, human-v-AI, and AI-v-AI match setup, starting assets, restart, team victory/defeat, immutable result records, and replay-from-configuration.
+- Added AI-loop, team victory, match-to-victory, initialization, restart, and replay tests.
+- Files: `src/SettlementRTS.Simulation/{GameSimulation,MatchFactory,MediumAi,SimulationTypes}.cs`; `tests/SettlementRTS.Tests/SimulationTests.cs`.
+- Verification: `DOTNET_CLI_UI_LANGUAGE=en dotnet test SettlementRTS.slnx --nologo -v q` — passed, 35 tests.
+- Leftovers: no WP-4 blockers; result replay reconstructs the seeded match setup (not a command-history playback).
 
 ### WP-5 Protocol and local multiplayer [ ]
 Depends on: WP-1

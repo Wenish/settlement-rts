@@ -154,6 +154,35 @@ public enum MatchState
     Finished
 }
 
+public enum MatchMode
+{
+    HumanVsHuman,
+    HumanVsAi,
+    AiVsAi
+}
+
+public sealed record MatchPlayerSetup(int Id, string Name, bool IsHuman, int TeamId, Vec2 StartingPosition);
+
+public sealed record MatchConfiguration(
+    int Width,
+    int Height,
+    int Seed,
+    MatchMode Type,
+    IReadOnlyList<MatchPlayerSetup> Players,
+    int AiDecisionIntervalTicks = 40);
+
+public sealed record MatchPlayerResult(int PlayerId, bool IsDefeated, int RemainingUnits, int RemainingBuildings);
+
+public sealed record MatchResult(
+    MatchConfiguration Configuration,
+    int FinalTick,
+    int? WinningTeamId,
+    IReadOnlyList<int> WinningPlayerIds,
+    IReadOnlyList<MatchPlayerResult> Players)
+{
+    public GameSimulation Replay() => MatchFactory.Create(Configuration);
+}
+
 public enum TransportJobState
 {
     Pending,
@@ -314,7 +343,7 @@ public sealed class Player
 public sealed class Team
 {
     public int Id { get; init; }
-    public IReadOnlyCollection<int> PlayerIds => _playerIds;
+    public IReadOnlyCollection<int> PlayerIds => _playerIds.Order().ToArray();
     private readonly HashSet<int> _playerIds = new();
     internal void AddPlayer(int playerId) => _playerIds.Add(playerId);
     internal void RemovePlayer(int playerId) => _playerIds.Remove(playerId);
