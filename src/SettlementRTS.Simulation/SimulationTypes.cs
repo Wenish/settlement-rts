@@ -38,7 +38,50 @@ public enum EntityKind
     GuardTower,
     ConstructionSite,
     Tree,
-    StoneDeposit
+    StoneDeposit,
+    Digger,
+    Forester,
+    StoneMine,
+    GrainFarm,
+    Waterworks,
+    LivestockFarm,
+    Fisherman,
+    Mill,
+    Bakery,
+    Slaughterhouse,
+    CoalMine,
+    IronMine,
+    GoldMine,
+    IronSmelter,
+    GoldSmelter,
+    ToolSmith,
+    WeaponSmith,
+    SmallTower,
+    LargeTower,
+    Castle,
+    Winery,
+    SmallTemple,
+    LargeTemple,
+    LookoutTower,
+    MedicalBuilding,
+    Market,
+    DonkeyFarm,
+    VehicleWorkshop,
+    Shipyard,
+    SmallResidence,
+    MediumResidence,
+    LargeResidence,
+    Captain,
+    Medic,
+    Catapult,
+    Pioneer,
+    Geologist,
+    Thief,
+    Saboteur,
+    Priest,
+    CoalDeposit,
+    IronOreDeposit,
+    GoldOreDeposit
 }
 
 public enum ResourceType
@@ -48,6 +91,60 @@ public enum ResourceType
     Stone,
     Swords,
     Bows,
+    Grain,
+    Water,
+    Livestock,
+    Flour,
+    Bread,
+    Meat,
+    Fish,
+    Coal,
+    IronOre,
+    GoldOre,
+    IronBars,
+    GoldBars,
+    Wine,
+    Mana,
+    Axe,
+    Pickaxe,
+    Scythe,
+    FishingRod,
+    Hammer,
+    Shovel,
+    MilitaryEquipment,
+    Tools,
+}
+
+public enum Profession
+{
+    None,
+    FreeSettler,
+    Carrier,
+    Digger,
+    Builder,
+    Woodcutter,
+    Forester,
+    Stonecutter,
+    Sawmiller,
+    Miner,
+    Farmer,
+    WaterCarrier,
+    LivestockFarmer,
+    Fisherman,
+    Miller,
+    Baker,
+    Butcher,
+    Smelter,
+    Smith,
+    Soldier,
+    Captain,
+    Medic,
+    CatapultCrew,
+    Pioneer,
+    Geologist,
+    Thief,
+    Saboteur,
+    Priest,
 }
 
 public enum MatchState
@@ -94,9 +191,11 @@ public sealed class Inventory
 
 public sealed class Entity
 {
+    private readonly HashSet<int> _assignedWorkerIds = new();
     public int Id { get; init; }
     public EntityKind Kind { get; init; }
     public int OwnerPlayerId { get; set; }
+    public Profession Profession { get; internal set; }
     public Vec2 Position { get; set; }
     public int Health { get; set; } = 100;
     public int MaxHealth { get; set; } = 100;
@@ -104,12 +203,20 @@ public sealed class Entity
     public int? AttackTargetId { get; set; }
     public Inventory Inventory { get; } = new();
     public int? AssignedWorkerId { get; set; }
+    public IReadOnlyCollection<int> AssignedWorkerIds => _assignedWorkerIds;
     public double ProductionProgress { get; set; }
     public double ConstructionProgress { get; set; }
     public EntityKind? ConstructionKind { get; set; }
     public double AttackCooldown { get; set; }
     public Dictionary<ResourceType, int> ConstructionRemaining { get; } = new();
     public string? CurrentTask { get; set; }
+    public bool IsEnabled { get; set; } = true;
+    public int ConstructionPriority { get; set; } = 100;
+    public int ProductionPriority { get; set; } = 100;
+
+    internal bool AddAssignedWorker(int workerId) => _assignedWorkerIds.Add(workerId);
+    internal void RemoveAssignedWorker(int workerId) => _assignedWorkerIds.Remove(workerId);
+    internal void ClearAssignedWorkers() => _assignedWorkerIds.Clear();
 }
 
 public sealed class Player
@@ -118,4 +225,38 @@ public sealed class Player
     public string Name { get; init; } = "";
     public bool IsHuman { get; init; }
     public bool IsDefeated { get; set; }
+    public int TeamId { get; init; }
+    public Inventory Inventory { get; } = new();
+    public int PopulationCount { get; internal set; }
+    public int FreePopulationCount { get; internal set; }
+    private readonly Dictionary<Profession, int> _professionPopulation = new();
+    public IReadOnlyDictionary<Profession, int> ProfessionPopulation => _professionPopulation;
+
+    internal void ChangePopulation(Profession profession, int delta)
+    {
+        PopulationCount += delta;
+        if (profession == Profession.FreeSettler) FreePopulationCount += delta;
+        if (profession != Profession.None)
+            _professionPopulation[profession] = _professionPopulation.GetValueOrDefault(profession) + delta;
+    }
+
+    internal void ChangeProfession(Profession oldProfession, Profession newProfession)
+    {
+        if (oldProfession == newProfession) return;
+        if (oldProfession == Profession.FreeSettler) FreePopulationCount--;
+        if (oldProfession != Profession.None)
+            _professionPopulation[oldProfession] = _professionPopulation.GetValueOrDefault(oldProfession) - 1;
+        if (newProfession == Profession.FreeSettler) FreePopulationCount++;
+        if (newProfession != Profession.None)
+            _professionPopulation[newProfession] = _professionPopulation.GetValueOrDefault(newProfession) + 1;
+    }
+}
+
+public sealed class Team
+{
+    public int Id { get; init; }
+    public IReadOnlyCollection<int> PlayerIds => _playerIds;
+    private readonly HashSet<int> _playerIds = new();
+    internal void AddPlayer(int playerId) => _playerIds.Add(playerId);
+    internal void RemovePlayer(int playerId) => _playerIds.Remove(playerId);
 }

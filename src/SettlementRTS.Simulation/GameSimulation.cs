@@ -5,6 +5,7 @@ public sealed class GameSimulation
     public const double FixedDeltaSeconds = 0.05;
     private readonly Dictionary<int, Entity> _entities = new();
     private readonly Dictionary<int, Player> _players = new();
+    private readonly Dictionary<int, Team> _teams = new();
     private readonly Dictionary<int, TransportJob> _transportJobs = new();
     private readonly Random _random;
     private readonly int[,] _territory;
@@ -18,6 +19,7 @@ public sealed class GameSimulation
     public int Height { get; }
     public IReadOnlyDictionary<int, Entity> Entities => _entities;
     public IReadOnlyDictionary<int, Player> Players => _players;
+    public IReadOnlyDictionary<int, Team> Teams => _teams;
     public IReadOnlyDictionary<int, TransportJob> TransportJobs => _transportJobs;
     public int Seed { get; }
 
@@ -31,9 +33,22 @@ public sealed class GameSimulation
         _blocked = new bool[width, height];
     }
 
-    public void AddPlayer(int id, string name, bool isHuman)
+    public void AddPlayer(int id, string name, bool isHuman, int? teamId = null)
     {
-        _players[id] = new Player { Id = id, Name = name, IsHuman = isHuman };
+        var resolvedTeamId = teamId ?? id;
+        if (_players.TryGetValue(id, out var previous))
+        {
+            if (_teams.TryGetValue(previous.TeamId, out var oldTeam))
+            {
+                oldTeam.RemovePlayer(id);
+                if (oldTeam.PlayerIds.Count == 0) _teams.Remove(previous.TeamId);
+            }
+        }
+        var player = new Player { Id = id, Name = name, IsHuman = isHuman, TeamId = resolvedTeamId };
+        _players[id] = player;
+        if (!_teams.TryGetValue(resolvedTeamId, out var team))
+            _teams[resolvedTeamId] = team = new Team { Id = resolvedTeamId };
+        team.AddPlayer(id);
         State = MatchState.Configuring;
     }
 
@@ -47,8 +62,13 @@ public sealed class GameSimulation
             Position = position,
             Health = health,
             MaxHealth = health,
+            Profession = UnitDefinitions.All.TryGetValue(kind, out var unitDefinition)
+                ? unitDefinition.Profession
+                : Profession.None,
         };
         _entities[entity.Id] = entity;
+        if (_players.TryGetValue(owner, out var player) && entity.Profession != Profession.None)
+            player.ChangePopulation(entity.Profession, 1);
         if (BuildingDefinitions.All.ContainsKey(kind))
             RecalculateTerritory();
         return entity;
@@ -57,6 +77,37 @@ public sealed class GameSimulation
     public bool RemoveEntity(int id)
     {
         if (!_entities.Remove(id, out var entity)) return false;
+        if (entity.AssignedWorkerId is int assignedId && _entities.TryGetValue(assignedId, out var assignedEntity))
+        {
+            if (entity.Profession != Profession.None)
+            {
+                if (assignedEntity.AssignedWorkerIds.Contains(entity.Id))
+                {
+                    assignedEntity.RemoveAssignedWorker(entity.Id);
+                    assignedEntity.AssignedWorkerId = assignedEntity.AssignedWorkerIds.Order()
+                        .Select(workerId => (int?)workerId).FirstOrDefault();
+                }
+                else if (assignedEntity.AssignedWorkerId == entity.Id)
+                    assignedEntity.AssignedWorkerId = null; // Entity was a worker.
+            }
+            else
+            {
+                var workerIds = entity.AssignedWorkerIds.Append(entity.AssignedWorkerId ?? -1)
+                    .Where(workerId => workerId >= 0).Distinct().Order().ToArray();
+                foreach (var workerId in workerIds)
+                {
+                    if (!_entities.TryGetValue(workerId, out var worker)) continue;
+                    worker.AssignedWorkerId = null;
+                    SetProfession(worker, Profession.FreeSettler);
+                }
+                entity.ClearAssignedWorkers();
+                entity.AssignedWorkerId = null;
+            }
+        }
+        if (_players.TryGetValue(entity.OwnerPlayerId, out var owner) && entity.Profession != Profession.None)
+        {
+            owner.ChangePopulation(entity.Profession, -1);
+        }
         foreach (var job in _transportJobs.Values)
         {
             if (job.SourceEntityId == id || job.DestinationEntityId == id)
@@ -86,7 +137,7 @@ public sealed class GameSimulation
 
     public bool IsValidBuildingPosition(EntityKind kind, int playerId, Vec2 position)
     {
-        if (!BuildingDefinitions.All.TryGetValue(kind, out var definition)) return false;
+        if (!IsFinite(position) || !BuildingDefinitions.All.TryGetValue(kind, out var definition)) return false;
         var left = (int)Math.Floor(position.X);
         var top = (int)Math.Floor(position.Y);
         if (left < 0 || top < 0 || left + definition.FootprintWidth > Width ||
@@ -98,8 +149,16 @@ public sealed class GameSimulation
                 if (_blocked[x, y] || GetTerritory(x, y) != playerId) return false;
             }
         }
+        var center = new Vec2(left + definition.FootprintWidth * 0.5, top + definition.FootprintHeight * 0.5);
+        foreach (var recipe in definition.Recipes.Where(recipe => recipe.RequiredResourceNode is not null))
+        {
+            var radiusSquared = recipe.ResourceSearchRadius * recipe.ResourceSearchRadius;
+            if (!_entities.Values.Any(entity => entity.Kind == recipe.RequiredResourceNode &&
+                                                entity.Position.LengthSquaredTo(center) <= radiusSquared))
+                return false;
+        }
         return !_entities.Values.Any(e =>
-            e.Kind is not EntityKind.Tree and not EntityKind.StoneDeposit &&
+            !IsNaturalResource(e.Kind) &&
             Math.Abs(e.Position.X - (left + definition.FootprintWidth * 0.5)) < definition.FootprintWidth &&
             Math.Abs(e.Position.Y - (top + definition.FootprintHeight * 0.5)) < definition.FootprintHeight);
     }
@@ -108,7 +167,7 @@ public sealed class GameSimulation
 
     public bool SubmitCommand(IGameCommand command)
     {
-        if (State != MatchState.Running) return false;
+        if (command is null || State != MatchState.Running) return false;
         if (!_players.TryGetValue(command.PlayerId, out var player) || player.IsDefeated) return false;
         return ExecuteCommand(command);
     }
@@ -126,14 +185,18 @@ public sealed class GameSimulation
             StopUnitsCommand value => StopUnits(value),
             RecruitUnitCommand value => RecruitUnit(value),
             SetBuildingEnabledCommand value => SetBuildingEnabled(value),
-            SetConstructionPriorityCommand value => true,
+            SetConstructionPriorityCommand value => SetConstructionPriority(value),
+            SetWorkforceAssignmentCommand value => SetWorkforceAssignment(value),
+            SetProductionPriorityCommand value => SetProductionPriority(value),
             _ => false,
         };
     }
 
     private bool PlaceBuilding(PlaceBuildingCommand command)
     {
-        if (!BuildingDefinitions.All.TryGetValue(command.BuildingKind, out var definition)) return false;
+        if (!_players.ContainsKey(command.PlayerId) ||
+            !BuildingDefinitions.All.TryGetValue(command.BuildingKind, out var definition) ||
+            !IsFinite(command.Position)) return false;
         if (!IsValidBuildingPosition(command.BuildingKind, command.PlayerId, command.Position)) return false;
 
         var storage = _entities.Values
@@ -151,8 +214,10 @@ public sealed class GameSimulation
         foreach (var cost in definition.ConstructionCosts)
             site.ConstructionRemaining[cost.Key] = cost.Value;
         site.CurrentTask = $"Constructing {definition.DisplayName}";
-        for (var y = (int)command.Position.Y; y < (int)command.Position.Y + definition.FootprintHeight; y++)
-            for (var x = (int)command.Position.X; x < (int)command.Position.X + definition.FootprintWidth; x++)
+        var left = (int)Math.Floor(command.Position.X);
+        var top = (int)Math.Floor(command.Position.Y);
+        for (var y = top; y < top + definition.FootprintHeight; y++)
+            for (var x = left; x < left + definition.FootprintWidth; x++)
                 SetBlocked(x, y, true);
         return true;
     }
@@ -176,7 +241,7 @@ public sealed class GameSimulation
                 _blocked[x, y] = false;
         foreach (var entity in _entities.Values)
         {
-            if (entity.Kind is EntityKind.Tree or EntityKind.StoneDeposit) continue;
+            if (IsNaturalResource(entity.Kind)) continue;
             if (BuildingDefinitions.All.TryGetValue(entity.Kind, out var def))
             {
                 for (var y = (int)entity.Position.Y; y < (int)entity.Position.Y + def.FootprintHeight; y++)
@@ -190,7 +255,7 @@ public sealed class GameSimulation
     {
         if (!_entities.TryGetValue(command.BuildingId, out var entity) ||
             entity.OwnerPlayerId != command.PlayerId ||
-            entity.Kind is EntityKind.ConstructionSite or EntityKind.Tree or EntityKind.StoneDeposit)
+            !BuildingDefinitions.All.ContainsKey(entity.Kind))
             return false;
         RemoveEntity(entity.Id);
         RecalculateBlockedSpace();
@@ -199,12 +264,10 @@ public sealed class GameSimulation
 
     private bool MoveUnits(MoveUnitsCommand command)
     {
-        foreach (var id in command.UnitIds)
+        if (!IsValidUnitSelection(command.PlayerId, command.UnitIds, militaryOnly: false) ||
+            !IsFinite(command.Destination) || !IsInsideMap(command.Destination)) return false;
+        foreach (var entity in command.UnitIds.Select(id => _entities[id]))
         {
-            if (!_entities.TryGetValue(id, out var entity)) continue;
-            if (entity.OwnerPlayerId != command.PlayerId ||
-                entity.Kind is not (EntityKind.Swordsman or EntityKind.Archer or EntityKind.Settler or EntityKind.Carrier or EntityKind.Builder))
-                continue;
             entity.MoveTarget = command.Destination;
             entity.AttackTargetId = null;
             entity.CurrentTask = "Moving";
@@ -214,12 +277,12 @@ public sealed class GameSimulation
 
     private bool AttackTarget(AttackTargetCommand command)
     {
-        if (!_entities.TryGetValue(command.TargetId, out var target)) return false;
-        foreach (var id in command.UnitIds)
+        if (!_entities.TryGetValue(command.TargetId, out var target) ||
+            target.OwnerPlayerId == command.PlayerId || AreAllied(command.PlayerId, target.OwnerPlayerId) ||
+            IsNaturalResource(target.Kind) || target.Kind == EntityKind.ConstructionSite ||
+            !IsValidUnitSelection(command.PlayerId, command.UnitIds, militaryOnly: true)) return false;
+        foreach (var unit in command.UnitIds.Select(id => _entities[id]))
         {
-            if (!_entities.TryGetValue(id, out var unit)) continue;
-            if (unit.OwnerPlayerId != command.PlayerId ||
-                unit.Kind is not (EntityKind.Swordsman or EntityKind.Archer)) continue;
             unit.AttackTargetId = target.Id;
             unit.MoveTarget = target.Position;
             unit.CurrentTask = "Attacking";
@@ -229,11 +292,10 @@ public sealed class GameSimulation
 
     private bool AttackMove(AttackMoveCommand command)
     {
-        foreach (var id in command.UnitIds)
+        if (!IsValidUnitSelection(command.PlayerId, command.UnitIds, militaryOnly: true) ||
+            !IsFinite(command.Destination) || !IsInsideMap(command.Destination)) return false;
+        foreach (var unit in command.UnitIds.Select(id => _entities[id]))
         {
-            if (!_entities.TryGetValue(id, out var unit)) continue;
-            if (unit.OwnerPlayerId != command.PlayerId ||
-                unit.Kind is not (EntityKind.Swordsman or EntityKind.Archer)) continue;
             unit.MoveTarget = command.Destination;
             unit.AttackTargetId = null;
             unit.CurrentTask = "Attack moving";
@@ -243,10 +305,9 @@ public sealed class GameSimulation
 
     private bool StopUnits(StopUnitsCommand command)
     {
-        foreach (var id in command.UnitIds)
+        if (!IsValidUnitSelection(command.PlayerId, command.UnitIds, militaryOnly: false)) return false;
+        foreach (var unit in command.UnitIds.Select(id => _entities[id]))
         {
-            if (!_entities.TryGetValue(id, out var unit)) continue;
-            if (unit.OwnerPlayerId != command.PlayerId) continue;
             unit.MoveTarget = null;
             unit.AttackTargetId = null;
             unit.CurrentTask = "Idle";
@@ -258,15 +319,19 @@ public sealed class GameSimulation
     {
         if (!_entities.TryGetValue(command.BarracksId, out var barracks) ||
             barracks.OwnerPlayerId != command.PlayerId ||
-            barracks.Kind != EntityKind.Barracks) return false;
-        if (command.UnitKind is not (EntityKind.Swordsman or EntityKind.Archer)) return false;
-        var freeSettler = _entities.Values.FirstOrDefault(e =>
-            e.OwnerPlayerId == command.PlayerId && e.Kind == EntityKind.Settler &&
+            barracks.Kind != EntityKind.Barracks || !barracks.IsEnabled ||
+            !UnitDefinitions.All.TryGetValue(command.UnitKind, out var definition) ||
+            definition.Profession != Profession.Soldier) return false;
+        var freeSettler = _entities.Values.OrderBy(e => e.Id).FirstOrDefault(e =>
+            e.OwnerPlayerId == command.PlayerId && e.Profession == Profession.FreeSettler &&
             e.AssignedWorkerId == null);
-        var weapon = command.UnitKind == EntityKind.Swordsman ? ResourceType.Swords : ResourceType.Bows;
-        if (freeSettler == null || !barracks.Inventory.TryRemove(weapon, 1)) return false;
-        freeSettler.AssignedWorkerId = freeSettler.Id;
-        var unit = AddEntity(command.UnitKind, command.PlayerId, barracks.Position, 100);
+        var inventory = barracks.Inventory;
+        foreach (var cost in definition.RecruitmentCosts)
+            if (inventory.Get(cost.Key) < cost.Value) return false;
+        if (freeSettler == null) return false;
+        foreach (var cost in definition.RecruitmentCosts)
+            inventory.TryRemove(cost.Key, cost.Value);
+        var unit = AddEntity(command.UnitKind, command.PlayerId, barracks.Position, definition.Health);
         unit.CurrentTask = "Idle";
         RemoveEntity(freeSettler.Id);
         return true;
@@ -275,9 +340,112 @@ public sealed class GameSimulation
     private bool SetBuildingEnabled(SetBuildingEnabledCommand command)
     {
         if (!_entities.TryGetValue(command.BuildingId, out var building) ||
-            building.OwnerPlayerId != command.PlayerId) return false;
+            building.OwnerPlayerId != command.PlayerId ||
+            !BuildingDefinitions.All.TryGetValue(building.Kind, out var definition) ||
+            definition.Recipes.Count == 0) return false;
+        building.IsEnabled = command.Enabled;
         building.CurrentTask = command.Enabled ? "Enabled" : "Disabled";
         return true;
+    }
+
+    private bool SetConstructionPriority(SetConstructionPriorityCommand command)
+    {
+        if (command.Priority is < 0 or > 1000 ||
+            !_entities.TryGetValue(command.ConstructionSiteId, out var site) ||
+            site.OwnerPlayerId != command.PlayerId || site.Kind != EntityKind.ConstructionSite ||
+            site.ConstructionKind is not { } kind || !BuildingDefinitions.All.ContainsKey(kind))
+            return false;
+        site.ConstructionPriority = command.Priority;
+        return true;
+    }
+
+    private bool SetProductionPriority(SetProductionPriorityCommand command)
+    {
+        if (command.Priority is < 0 or > 1000 ||
+            !_entities.TryGetValue(command.BuildingId, out var building) ||
+            building.OwnerPlayerId != command.PlayerId ||
+            !BuildingDefinitions.All.TryGetValue(building.Kind, out var definition) ||
+            definition.Recipes.Count == 0) return false;
+        building.ProductionPriority = command.Priority;
+        return true;
+    }
+
+    private bool SetWorkforceAssignment(SetWorkforceAssignmentCommand command)
+    {
+        if (!_entities.TryGetValue(command.BuildingId, out var building) ||
+            building.OwnerPlayerId != command.PlayerId ||
+            !BuildingDefinitions.All.TryGetValue(building.Kind, out var definition) ||
+            definition.WorkerRequirement == 0) return false;
+        if (command.WorkerId is null)
+        {
+            var workerIds = building.AssignedWorkerIds.Append(building.AssignedWorkerId ?? -1)
+                .Where(workerId => workerId >= 0).Distinct().Order().ToArray();
+            foreach (var oldId in workerIds)
+            {
+                if (!_entities.TryGetValue(oldId, out var oldWorker)) continue;
+                oldWorker.AssignedWorkerId = null;
+                SetProfession(oldWorker, Profession.FreeSettler);
+            }
+            building.ClearAssignedWorkers();
+            building.AssignedWorkerId = null;
+            return true;
+        }
+        if (!_entities.TryGetValue(command.WorkerId.Value, out var worker) ||
+            worker.OwnerPlayerId != command.PlayerId ||
+            worker.Profession != Profession.FreeSettler ||
+            worker.AssignedWorkerId != null ||
+            building.AssignedWorkerIds.Count >= definition.WorkerRequirement) return false;
+        building.AddAssignedWorker(worker.Id);
+        building.AssignedWorkerId ??= worker.Id;
+        worker.AssignedWorkerId = building.Id;
+        SetProfession(worker, definition.WorkerProfession);
+        return true;
+    }
+
+    private void SetProfession(Entity entity, Profession profession)
+    {
+        if (entity.Profession == profession) return;
+        if (_players.TryGetValue(entity.OwnerPlayerId, out var player))
+            player.ChangeProfession(entity.Profession, profession);
+        entity.Profession = profession;
+    }
+
+    private bool IsValidUnitSelection(int playerId, int[]? unitIds, bool militaryOnly)
+    {
+        if (unitIds is null || unitIds.Length == 0 || unitIds.Distinct().Count() != unitIds.Length)
+            return false;
+        foreach (var id in unitIds)
+        {
+            if (!_entities.TryGetValue(id, out var entity) || entity.OwnerPlayerId != playerId ||
+                !UnitDefinitions.All.ContainsKey(entity.Kind)) return false;
+            if (militaryOnly && UnitDefinitions.All[entity.Kind].AttackDamage <= 0) return false;
+        }
+        return true;
+    }
+
+    private bool AreAllied(int playerId, int otherPlayerId) =>
+        playerId != otherPlayerId && _players.TryGetValue(playerId, out var player) &&
+        _players.TryGetValue(otherPlayerId, out var other) && player.TeamId == other.TeamId;
+
+    private bool IsInsideMap(Vec2 position) =>
+        position.X >= 0 && position.Y >= 0 && position.X < Width && position.Y < Height;
+
+    private static bool IsFinite(Vec2 position) =>
+        double.IsFinite(position.X) && double.IsFinite(position.Y);
+
+    private static bool IsNaturalResource(EntityKind kind) =>
+        kind is EntityKind.Tree or EntityKind.StoneDeposit or EntityKind.CoalDeposit or
+            EntityKind.IronOreDeposit or EntityKind.GoldOreDeposit;
+
+    private bool HasRequiredResourceNode(Entity building, ProductionRecipe recipe)
+    {
+        if (recipe.RequiredResourceNode is not { } node) return true;
+        if (!BuildingDefinitions.All.TryGetValue(building.Kind, out var definition)) return false;
+        var center = new Vec2(building.Position.X + definition.FootprintWidth * 0.5,
+            building.Position.Y + definition.FootprintHeight * 0.5);
+        var radiusSquared = recipe.ResourceSearchRadius * recipe.ResourceSearchRadius;
+        return _entities.Values.Any(entity => entity.Kind == node &&
+                                              entity.Position.LengthSquaredTo(center) <= radiusSquared);
     }
 
     public void AdvanceTick()
@@ -305,7 +473,9 @@ public sealed class GameSimulation
                 entity.MoveTarget = null;
                 continue;
             }
-            var speed = entity.Kind == EntityKind.Archer ? 2.2 : 2.0;
+            var speed = UnitDefinitions.All.TryGetValue(entity.Kind, out var unitDefinition)
+                ? unitDefinition.MovementSpeed
+                : 2.0;
             var direction = delta.Normalized();
             var next = entity.Position + direction * (speed * FixedDeltaSeconds);
             if (IsWalkable(next))
@@ -340,7 +510,8 @@ public sealed class GameSimulation
 
     private void UpdateConstruction()
     {
-        foreach (var site in _entities.Values.Where(e => e.Kind == EntityKind.ConstructionSite).ToList())
+        foreach (var site in _entities.Values.Where(e => e.Kind == EntityKind.ConstructionSite)
+                     .OrderByDescending(e => e.ConstructionPriority).ThenBy(e => e.Id).ToList())
         {
             if (site.ConstructionRemaining.Count > 0)
             {
@@ -358,7 +529,11 @@ public sealed class GameSimulation
             }
             if (site.ConstructionRemaining.Count == 0)
             {
-                site.ConstructionProgress += 1.0 / 200.0;
+                var duration = site.ConstructionKind is { } kind &&
+                               BuildingDefinitions.All.TryGetValue(kind, out var definition)
+                    ? definition.ConstructionDuration
+                    : 10.0;
+                site.ConstructionProgress += FixedDeltaSeconds / duration;
                 if (site.ConstructionProgress >= 1)
                     CompleteConstruction(site);
             }
@@ -384,32 +559,48 @@ public sealed class GameSimulation
     private void UpdateProduction()
     {
         foreach (var building in _entities.Values.Where(e =>
-            e.Kind is EntityKind.Woodcutter or EntityKind.Sawmill or EntityKind.Stonecutter).ToList())
+                     BuildingDefinitions.All.ContainsKey(e.Kind) &&
+                     BuildingDefinitions.All[e.Kind].Recipes.Count > 0)
+                     .OrderByDescending(e => e.ProductionPriority).ThenBy(e => e.Id).ToList())
         {
-            if (building.CurrentTask == "Disabled" || building.AssignedWorkerId == null)
+            var definition = BuildingDefinitions.All[building.Kind];
+            var staffCount = building.AssignedWorkerIds.Count;
+            if (staffCount == 0 && building.AssignedWorkerId != null) staffCount = 1;
+            if (!building.IsEnabled || staffCount < definition.WorkerRequirement) continue;
+            var recipe = definition.Recipes.FirstOrDefault(candidate =>
+                candidate.Inputs.All(input => building.Inventory.Get(input.Key) >= input.Value) &&
+                HasRequiredResourceNode(building, candidate) &&
+                (candidate.RequiredTool is not { } tool ||
+                 building.Inventory.Get(tool) > 0 ||
+                 building.AssignedWorkerIds.Any(workerId =>
+                     _entities.TryGetValue(workerId, out var worker) && worker.Inventory.Get(tool) > 0)));
+            if (recipe is null)
+            {
+                building.CurrentTask = "MissingResources";
                 continue;
-            building.ProductionProgress += FixedDeltaSeconds / 5.0;
+            }
+            building.CurrentTask = "Operational";
+            building.ProductionProgress += FixedDeltaSeconds / definition.ProductionDuration;
             if (building.ProductionProgress < 1) continue;
             building.ProductionProgress = 0;
-            if (building.Kind == EntityKind.Woodcutter)
-                building.Inventory.Add(ResourceType.Logs, 1);
-            else if (building.Kind == EntityKind.Stonecutter)
-                building.Inventory.Add(ResourceType.Stone, 1);
-            else if (building.Inventory.TryRemove(ResourceType.Logs, 1))
-                building.Inventory.Add(ResourceType.Planks, 1);
+            foreach (var input in recipe.Inputs)
+                building.Inventory.TryRemove(input.Key, input.Value);
+            foreach (var output in recipe.Outputs)
+                building.Inventory.Add(output.Key, output.Value);
         }
     }
 
     private void UpdateCombat()
     {
         foreach (var attacker in _entities.Values.Where(e =>
-            e.Kind is EntityKind.Swordsman or EntityKind.Archer).ToList())
+            UnitDefinitions.All.TryGetValue(e.Kind, out var definition) && definition.AttackDamage > 0).ToList())
         {
+            var definition = UnitDefinitions.All[attacker.Kind];
             if (attacker.AttackCooldown > 0)
                 attacker.AttackCooldown -= FixedDeltaSeconds;
             if (attacker.AttackTargetId is not int targetId ||
                 !_entities.TryGetValue(targetId, out var target)) continue;
-            var range = attacker.Kind == EntityKind.Archer ? 8.0 : 1.5;
+            var range = definition.AttackRange;
             if (attacker.Position.LengthSquaredTo(target.Position) > range * range)
             {
                 attacker.MoveTarget = target.Position;
@@ -417,8 +608,8 @@ public sealed class GameSimulation
             }
             attacker.MoveTarget = null;
             if (attacker.AttackCooldown > 0) continue;
-            target.Health -= attacker.Kind == EntityKind.Archer ? 16 : 22;
-            attacker.AttackCooldown = attacker.Kind == EntityKind.Archer ? 1.2 : 0.9;
+            target.Health -= definition.AttackDamage;
+            attacker.AttackCooldown = definition.AttackCooldownSeconds;
             if (target.Health <= 0) RemoveEntity(target.Id);
         }
     }
@@ -524,8 +715,8 @@ public sealed class GameSimulation
                                            e.Kind == EntityKind.Headquarters))
                 player.IsDefeated = true;
         }
-        var remaining = _players.Values.Where(p => !p.IsDefeated).Select(p => p.Id).Distinct().ToList();
-        if (remaining.Count <= 1 && _players.Count > 1)
+        var remainingTeams = _players.Values.Where(p => !p.IsDefeated).Select(p => p.TeamId).Distinct().ToList();
+        if (remainingTeams.Count <= 1 && _teams.Count > 1)
             State = MatchState.Finished;
     }
 

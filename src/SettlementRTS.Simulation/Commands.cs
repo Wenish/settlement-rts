@@ -15,3 +15,5 @@ public sealed record StopUnitsCommand(int PlayerId, int[] UnitIds) : IGameComman
 public sealed record RecruitUnitCommand(int PlayerId, int BarracksId, EntityKind UnitKind) : IGameCommand;
 public sealed record SetBuildingEnabledCommand(int PlayerId, int BuildingId, bool Enabled) : IGameCommand;
 public sealed record SetConstructionPriorityCommand(int PlayerId, int ConstructionSiteId, int Priority) : IGameCommand;
+public sealed record SetWorkforceAssignmentCommand(int PlayerId, int BuildingId, int? WorkerId) : IGameCommand;
+public sealed record SetProductionPriorityCommand(int PlayerId, int BuildingId, int Priority) : IGameCommand;

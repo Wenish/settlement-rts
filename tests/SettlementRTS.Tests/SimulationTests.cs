@@ -23,6 +23,175 @@ public class SimulationTests
     }
 
     [Fact]
+    public void CommandsValidateWholeSelectionBeforeChangingAnyUnit()
+    {
+        var simulation = CreateMatch();
+        var friendly = simulation.AddEntity(EntityKind.Swordsman, 1, new Vec2(5, 5));
+        var enemy = simulation.AddEntity(EntityKind.Swordsman, 2, new Vec2(8, 8));
+
+        Assert.False(simulation.SubmitCommand(new MoveUnitsCommand(1, [friendly.Id, enemy.Id], new Vec2(9, 9))));
+        Assert.False(simulation.SubmitCommand(new MoveUnitsCommand(1, [friendly.Id], new Vec2(double.NaN, 9))));
+        Assert.Null(friendly.MoveTarget);
+        Assert.False(simulation.SubmitCommand(new AttackTargetCommand(1, [friendly.Id], friendly.Id)));
+        Assert.Null(friendly.AttackTargetId);
+        Assert.True(simulation.SubmitCommand(new MoveUnitsCommand(1, [friendly.Id], new Vec2(9, 9))));
+        Assert.Equal(new Vec2(9, 9), friendly.MoveTarget);
+    }
+
+    [Fact]
+    public void WorkforceCommandsKeepProfessionAndPopulationCountsConsistent()
+    {
+        var simulation = CreateMatch();
+        var worker = simulation.AddEntity(EntityKind.Settler, 1, new Vec2(4, 4));
+        var sawmill = simulation.AddEntity(EntityKind.Sawmill, 1, new Vec2(8, 8));
+        var player = simulation.Players[1];
+        Assert.Equal(1, player.FreePopulationCount);
+
+        Assert.False(simulation.SubmitCommand(new SetWorkforceAssignmentCommand(2, sawmill.Id, worker.Id)));
+        Assert.Equal(Profession.FreeSettler, worker.Profession);
+        Assert.True(simulation.SubmitCommand(new SetWorkforceAssignmentCommand(1, sawmill.Id, worker.Id)));
+        Assert.Equal(Profession.Sawmiller, worker.Profession);
+        Assert.Equal(0, player.FreePopulationCount);
+        Assert.Equal(1, player.ProfessionPopulation[Profession.Sawmiller]);
+        Assert.False(simulation.SubmitCommand(new SetWorkforceAssignmentCommand(1, sawmill.Id, worker.Id)));
+        Assert.True(simulation.SubmitCommand(new SetWorkforceAssignmentCommand(1, sawmill.Id, null)));
+        Assert.Equal(1, player.FreePopulationCount);
+        Assert.Equal(1, player.PopulationCount);
+    }
+
+    [Fact]
+    public void WorkforceAssignmentEnforcesBuildingCapacityWithoutPartialMutation()
+    {
+        var simulation = CreateMatch();
+        var mine = simulation.AddEntity(EntityKind.IronMine, 1, new Vec2(8, 8));
+        var workers = Enumerable.Range(0, 3)
+            .Select(i => simulation.AddEntity(EntityKind.Settler, 1, new Vec2(4 + i, 4)))
+            .ToArray();
+
+        Assert.True(simulation.SubmitCommand(new SetWorkforceAssignmentCommand(1, mine.Id, workers[0].Id)));
+        Assert.True(simulation.SubmitCommand(new SetWorkforceAssignmentCommand(1, mine.Id, workers[1].Id)));
+        Assert.False(simulation.SubmitCommand(new SetWorkforceAssignmentCommand(1, mine.Id, workers[2].Id)));
+        Assert.Equal(2, mine.AssignedWorkerIds.Count);
+        Assert.Equal(1, simulation.Players[1].FreePopulationCount);
+        Assert.Equal(2, simulation.Players[1].ProfessionPopulation[Profession.Miner]);
+    }
+
+    [Fact]
+    public void RecruitmentConsumesRequiredWeaponAndFreePopulationAtomically()
+    {
+        var simulation = CreateMatch();
+        var barracks = simulation.AddEntity(EntityKind.Barracks, 1, new Vec2(8, 8));
+        var settler = simulation.AddEntity(EntityKind.Settler, 1, new Vec2(7, 8));
+        Assert.False(simulation.SubmitCommand(new RecruitUnitCommand(1, barracks.Id, EntityKind.Swordsman)));
+        Assert.Equal(1, simulation.Players[1].FreePopulationCount);
+        barracks.Inventory.Add(ResourceType.Swords, 1);
+        Assert.True(simulation.SubmitCommand(new RecruitUnitCommand(1, barracks.Id, EntityKind.Swordsman)));
+        Assert.DoesNotContain(settler.Id, simulation.Entities.Keys);
+        Assert.Equal(0, barracks.Inventory.Get(ResourceType.Swords));
+        Assert.Equal(0, simulation.Players[1].FreePopulationCount);
+        Assert.Equal(1, simulation.Players[1].ProfessionPopulation[Profession.Soldier]);
+        Assert.Equal(1, simulation.Players[1].PopulationCount);
+    }
+
+    [Fact]
+    public void BuildingManagementCommandsValidateAndApplyState()
+    {
+        var simulation = CreateMatch();
+        var worker = simulation.AddEntity(EntityKind.Settler, 1, new Vec2(4, 4));
+        var building = simulation.AddEntity(EntityKind.Woodcutter, 1, new Vec2(8, 8));
+        var site = simulation.AddEntity(EntityKind.ConstructionSite, 1, new Vec2(12, 12));
+        site.ConstructionKind = EntityKind.Residence;
+
+        Assert.False(simulation.SubmitCommand(new SetConstructionPriorityCommand(1, site.Id, -1)));
+        Assert.Equal(100, site.ConstructionPriority);
+        Assert.True(simulation.SubmitCommand(new SetConstructionPriorityCommand(1, site.Id, 250)));
+        Assert.Equal(250, site.ConstructionPriority);
+        Assert.True(simulation.SubmitCommand(new SetProductionPriorityCommand(1, building.Id, 40)));
+        Assert.Equal(40, building.ProductionPriority);
+        Assert.True(simulation.SubmitCommand(new SetWorkforceAssignmentCommand(1, building.Id, worker.Id)));
+        Assert.True(simulation.SubmitCommand(new SetBuildingEnabledCommand(1, building.Id, false)));
+        Assert.False(building.IsEnabled);
+        Assert.False(simulation.SubmitCommand(new SetBuildingEnabledCommand(2, building.Id, true)));
+        Assert.False(building.IsEnabled);
+        Assert.True(simulation.SubmitCommand(new DemolishBuildingCommand(1, building.Id)));
+        Assert.DoesNotContain(building.Id, simulation.Entities.Keys);
+        Assert.False(simulation.SubmitCommand(new DemolishBuildingCommand(1, site.Id)));
+    }
+
+    [Fact]
+    public void ConstructionCanBeCancelledOnlyByItsOwner()
+    {
+        var simulation = CreateMatch();
+        simulation.AddEntity(EntityKind.Headquarters, 1, new Vec2(2, 2));
+        simulation.AddEntity(EntityKind.Headquarters, 2, new Vec2(55, 55));
+        var hq = simulation.Entities.Values.Single(e => e.Kind == EntityKind.Headquarters && e.OwnerPlayerId == 1);
+        hq.Inventory.Add(ResourceType.Planks, 4);
+        hq.Inventory.Add(ResourceType.Stone, 2);
+        Assert.True(simulation.SubmitCommand(new PlaceBuildingCommand(1, EntityKind.Residence, new Vec2(7, 7))));
+        var site = simulation.Entities.Values.Single(e => e.Kind == EntityKind.ConstructionSite);
+
+        Assert.False(simulation.SubmitCommand(new CancelConstructionCommand(2, site.Id)));
+        Assert.Contains(site.Id, simulation.Entities.Keys);
+        Assert.True(simulation.SubmitCommand(new CancelConstructionCommand(1, site.Id)));
+        Assert.DoesNotContain(site.Id, simulation.Entities.Keys);
+        Assert.True(simulation.IsValidBuildingPosition(EntityKind.Residence, 1, new Vec2(7, 7)));
+    }
+
+    [Fact]
+    public void AttackMoveAndStopCommandsOverrideExistingOrders()
+    {
+        var simulation = CreateMatch();
+        var swordsman = simulation.AddEntity(EntityKind.Swordsman, 1, new Vec2(5, 5));
+        Assert.True(simulation.SubmitCommand(new AttackMoveCommand(1, [swordsman.Id], new Vec2(10, 10))));
+        Assert.Equal(new Vec2(10, 10), swordsman.MoveTarget);
+        Assert.True(simulation.SubmitCommand(new StopUnitsCommand(1, [swordsman.Id])));
+        Assert.Null(swordsman.MoveTarget);
+        Assert.Equal("Idle", swordsman.CurrentTask);
+        Assert.False(simulation.SubmitCommand(new StopUnitsCommand(1, [swordsman.Id, 999])));
+        Assert.Equal("Idle", swordsman.CurrentTask);
+    }
+
+    [Fact]
+    public void DefinitionsAndPlayerTeamsAreDataDriven()
+    {
+        var simulation = new GameSimulation();
+        simulation.AddPlayer(1, "Ally", true, 7);
+        simulation.AddPlayer(2, "Ally AI", false, 7);
+        simulation.AddPlayer(3, "Enemy", false, 8);
+
+        Assert.Equal(2, simulation.Teams[7].PlayerIds.Count);
+        Assert.Equal(7, simulation.Players[1].TeamId);
+        Assert.Contains(EntityKind.LargeResidence, BuildingDefinitions.All.Keys);
+        Assert.Contains(EntityKind.Archer, UnitDefinitions.All.Keys);
+        Assert.Equal(new Dictionary<ResourceType, int> { [ResourceType.Bows] = 1 },
+            UnitDefinitions.All[EntityKind.Archer].RecruitmentCosts);
+        Assert.Equal(2, BuildingDefinitions.All[EntityKind.WeaponSmith].Recipes.Count);
+        Assert.Equal(ResourceType.Meat, BuildingDefinitions.All[EntityKind.IronMine].Recipes.Single().Inputs.Keys.Single());
+        Assert.Equal(2, BuildingDefinitions.All[EntityKind.IronMine].WorkerRequirement);
+    }
+
+    [Fact]
+    public void ProductionUsesDefinitionInputsAndNaturalResourcesAreRequiredForPlacement()
+    {
+        var simulation = CreateMatch();
+        var worker = simulation.AddEntity(EntityKind.Settler, 1, new Vec2(4, 4));
+        var mill = simulation.AddEntity(EntityKind.Mill, 1, new Vec2(8, 8));
+        Assert.True(simulation.SubmitCommand(new SetWorkforceAssignmentCommand(1, mill.Id, worker.Id)));
+        simulation.AdvanceTick();
+        Assert.Equal("MissingResources", mill.CurrentTask);
+        mill.Inventory.Add(ResourceType.Grain, 1);
+        for (var i = 0; i < 101; i++) simulation.AdvanceTick();
+        Assert.Equal(1, mill.Inventory.Get(ResourceType.Flour));
+
+        for (var y = 20; y < 24; y++)
+            for (var x = 20; x < 24; x++)
+                simulation.SetTerritory(x, y, 1);
+        Assert.False(simulation.IsValidBuildingPosition(EntityKind.Woodcutter, 1, new Vec2(20, 20)));
+        simulation.AddEntity(EntityKind.Tree, 0, new Vec2(21, 21));
+        Assert.True(simulation.IsValidBuildingPosition(EntityKind.Woodcutter, 1, new Vec2(20, 20)));
+    }
+
+    [Fact]
     public void InventoryCannotRemoveMoreThanAvailable()
     {
         var inventory = new Inventory();
