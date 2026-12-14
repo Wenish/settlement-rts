@@ -5,6 +5,28 @@ namespace SettlementRTS.Tests;
 public class SimulationTests
 {
     [Fact]
+    public void SeededSkirmishMapHasOpenStartsAndAReachableNarrowPassage()
+    {
+        var first = MatchFactory.CreateHumanVsAi(seed: 812, width: 64, height: 64);
+        var replay = MatchFactory.CreateHumanVsAi(seed: 812, width: 64, height: 64);
+        var centerX = first.Width / 2;
+        var centerY = first.Height / 2;
+
+        Assert.Equal(2, first.Entities.Values.Count(entity => entity.Kind == EntityKind.Headquarters));
+        Assert.Contains(first.Entities.Values, entity => entity.Kind == EntityKind.Tree);
+        Assert.Contains(first.Entities.Values, entity => entity.Kind == EntityKind.StoneDeposit);
+        Assert.False(first.IsTerrainBlocked(10, 6));
+        Assert.False(first.IsTerrainBlocked(first.Width - 10, first.Height - 10));
+        Assert.True(first.IsTerrainBlocked(centerX, centerY - 1));
+        Assert.False(first.IsTerrainBlocked(centerX, centerY));
+        Assert.True(first.IsDestinationReachable(new Vec2(10, 6), new Vec2(first.Width - 10, first.Height - 10)));
+
+        for (var y = 0; y < first.Height; y++)
+        for (var x = 0; x < first.Width; x++)
+            Assert.Equal(first.IsBlocked(x, y), replay.IsBlocked(x, y));
+    }
+
+    [Fact]
     public void EntityCreationAndRemovalUpdatesOwnership()
     {
         var simulation = CreateMatch();

@@ -2,7 +2,7 @@
 
 Status: active
 Created: 2026-12-14 · Updated: 2026-12-14
-Next step: Implement WP-7 3D map, camera, and presentation synchronization.
+Next step: Implement WP-8 Steam and direct transport integration boundaries.
 
 ## Goal
 
@@ -140,13 +140,19 @@ Result:
 - Verification: client build succeeded; 42 solution tests passed; headless Godot editor build and menu launch succeeded without script/scene errors.
 - Leftovers: Godot editor reports missing export preset option sections from existing `export_presets.cfg`; export setup belongs to WP-9.
 
-### WP-7 3D map, camera, and presentation synchronization [ ]
+### WP-7 3D map, camera, and presentation synchronization [x]
 Depends on: WP-3, WP-4
 Agent: task-worker
 Files: `client/**`, `src/SettlementRTS.Simulation/**`
 Do: Add reproducible test map, orthographic camera controls, entity visuals, selection/commands, health bars, markers, territory visualization, minimap, and debug overlay.
 Check: headless scene launch and C# client build.
 Result:
+- Added seed-reproducible obstacle terrain with a narrow central pass, open starts, and the existing trees, stone deposits, and two-player setup; added a regression test for reachability and deterministic layout.
+- Improved 3D grass/obstacle/entity presentation, selection rings/box, health bars, carrier cargo, territory-colored minimap, and immediate movement/attack markers.
+- Added bounded WASD/arrows/edge/middle-drag/wheel/minimap/focus camera controls, right-click commands, keyboard military orders, and fixed-tick visual interpolation.
+- Files: `client/scripts/Main.cs`, `src/SettlementRTS.Simulation/GameSimulation.cs`, `tests/SettlementRTS.Tests/SimulationTests.cs`.
+- Verification: 43 solution tests passed; client build passed; Godot headless build and scene launch passed.
+- Leftovers: Godot reports pre-existing missing export-preset option sections; remote snapshots are not yet delivered to this client.
 
 ### WP-8 Steam and direct transport integration boundaries [ ]
 Agent: task-worker

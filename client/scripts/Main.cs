@@ -7,14 +7,25 @@ using System.Linq;
 [GlobalClass]
 public partial class Main : Node
 {
+    private sealed record VisualParts(
+        Node3D Root,
+        MeshInstance3D Body,
+        MeshInstance3D SelectionRing,
+        MeshInstance3D HealthBack,
+        MeshInstance3D HealthFill,
+        MeshInstance3D Cargo);
+
     private const int LocalPlayerId = 1;
+    private const float CameraBackOffset = 30f;
     private GameSimulation? _simulation;
     private Node3D? _world;
     private Camera3D? _camera;
     private Control? _screen;
-    private readonly Dictionary<int, Node3D> _visuals = new();
+    private readonly Dictionary<int, VisualParts> _visuals = new();
+    private readonly Dictionary<int, Vec2> _previousPositions = new();
     private readonly List<int> _selected = new();
     private readonly List<Button> _miniCells = new();
+    private readonly List<(Node3D Node, float Remaining)> _commandMarkers = new();
     private double _accumulator;
     private bool _paused;
     private bool _placingBuilding;
@@ -31,6 +42,11 @@ public partial class Main : Node
     private Control? _pauseOverlay;
     private Control? _settingsOverlay;
     private bool _fullscreen;
+    private bool _attackMoveArmed;
+    private bool _draggingCamera;
+    private bool _selecting;
+    private Vector2 _selectionStart;
+    private ColorRect? _selectionRect;
 
     public override void _Ready() => ShowMainMenu();
 
@@ -109,8 +125,11 @@ public partial class Main : Node
         _simulation = simulation;
         _paused = false;
         _placingBuilding = false;
+        _attackMoveArmed = false;
         _selected.Clear();
         _visuals.Clear();
+        _previousPositions.Clear();
+        _commandMarkers.Clear();
         _accumulator = 0;
         BuildWorld();
         BuildGameHud();
@@ -127,17 +146,65 @@ public partial class Main : Node
         var collider = new CollisionShape3D { Shape = new BoxShape3D { Size = new Vector3(_simulation.Width, 0.2f, _simulation.Height) } };
         ground.AddChild(collider);
         _world.AddChild(ground);
+        AddGrassPatches();
+        AddTerrainObstacles();
         _camera = new Camera3D
         {
             Name = "RTSCamera",
             Projection = Camera3D.ProjectionType.Orthogonal,
-            Size = 56,
-            Position = new Vector3(_simulation.Width / 2f, 42, _simulation.Height / 2f),
-            RotationDegrees = new Vector3(-55, 0, 0),
+            Size = 52,
+            Position = new Vector3(_simulation.Width / 2f, 42, _simulation.Height / 2f + CameraBackOffset),
             Current = true,
         };
+        _camera.LookAt(new Vector3(_simulation.Width / 2f, 0, _simulation.Height / 2f), Vector3.Up);
         _world.AddChild(_camera);
-        _world.AddChild(new DirectionalLight3D { RotationDegrees = new Vector3(-48, -30, 0) });
+        _world.AddChild(new DirectionalLight3D
+        {
+            RotationDegrees = new Vector3(-48, -30, 0),
+            LightColor = new Color("fff1d2"),
+            LightEnergy = 1.15f,
+            ShadowEnabled = true,
+        });
+    }
+
+    private void AddGrassPatches()
+    {
+        if (_simulation is null || _world is null) return;
+        var random = new Random(unchecked(_simulation.Seed ^ 0x47524153));
+        var colors = new[] { "587b4e", "5c8052", "4f7449", "628353" };
+        for (var index = 0; index < 150; index++)
+        {
+            var patch = new MeshInstance3D
+            {
+                Position = new Vector3(random.Next(1, _simulation.Width - 1), 0.015f,
+                    random.Next(1, _simulation.Height - 1)),
+                Mesh = new PlaneMesh { Size = new Vector2(random.Next(2, 6), random.Next(2, 6)) },
+            };
+            patch.SetSurfaceOverrideMaterial(0, new StandardMaterial3D
+            {
+                AlbedoColor = new Color(colors[random.Next(colors.Length)]),
+                Roughness = 1,
+            });
+            _world.AddChild(patch);
+        }
+    }
+
+    private void AddTerrainObstacles()
+    {
+        if (_simulation is null || _world is null) return;
+        var material = new StandardMaterial3D { AlbedoColor = new Color("77766b"), Roughness = 1 };
+        for (var z = 0; z < _simulation.Height; z++)
+        for (var x = 0; x < _simulation.Width; x++)
+        {
+            if (!_simulation.IsTerrainBlocked(x, z)) continue;
+            var rock = new MeshInstance3D
+            {
+                Position = new Vector3(x + 0.5f, 0.32f, z + 0.5f),
+                Mesh = new BoxMesh { Size = new Vector3(0.94f, 0.64f, 0.94f) },
+            };
+            rock.SetSurfaceOverrideMaterial(0, material);
+            _world.AddChild(rock);
+        }
     }
 
     private void BuildGameHud()
@@ -169,9 +236,14 @@ public partial class Main : Node
             AddButton(leftContent, display, () => ArmBuildingPlacement(kind), 215);
         }
         AddLabel(leftContent, "MILITARY", 17, new Color("e8c98d"));
-        AddButton(leftContent, "Move selected — right-click map", () => _notice = "Right-click the map to move selected units.", 215);
-        AddButton(leftContent, "Stop selected", StopSelected, 215);
-        AddButton(leftContent, "Attack-move", () => _notice = "Right-click a destination to attack-move.", 215);
+        AddButton(leftContent, "Move selected — right-click map", () => SetNotice("Right-click the map to move selected units."), 215);
+        AddButton(leftContent, "Stop selected [X]", StopSelected, 215);
+        AddButton(leftContent, "Attack-move [G]", () =>
+        {
+            _attackMoveArmed = !_attackMoveArmed;
+            SetNotice(_attackMoveArmed ? "Attack-move armed; right-click a destination." : "Attack-move cancelled.");
+        }, 215);
+        AddLabel(leftContent, "Camera: WASD/arrows · edge scroll · middle-drag · wheel zoom · F focus", 11);
         root.AddChild(left);
 
         var right = NewPanel(260, 0);
@@ -221,11 +293,13 @@ public partial class Main : Node
             _accumulator += delta;
             while (_accumulator >= GameSimulation.FixedDeltaSeconds)
             {
+                CapturePreviousPositions();
                 _simulation.AdvanceTick();
                 _accumulator -= GameSimulation.FixedDeltaSeconds;
             }
         }
-        SyncVisuals();
+        SyncVisuals((float)Math.Clamp(_accumulator / GameSimulation.FixedDeltaSeconds, 0, 1));
+        UpdateCommandMarkers((float)delta);
         HandleCamera(delta);
         UpdateHud();
         if (_simulation.State == MatchState.Finished && _pauseOverlay is null) ShowResults();
@@ -242,35 +316,137 @@ public partial class Main : Node
             GetViewport().SetInputAsHandled();
             return;
         }
-        if (@event is not InputEventMouseButton mouse || !mouse.Pressed || _paused || _settingsOverlay is not null) return;
-        if (mouse.ButtonIndex == MouseButton.Right && TryGetMapPosition(mouse.Position, out var destination))
+        if (@event is InputEventKey hotkey && hotkey.Pressed && !hotkey.Echo &&
+            !_paused && _settingsOverlay is null)
         {
+            switch (hotkey.Keycode)
+            {
+                case Key.G:
+                    _attackMoveArmed = !_attackMoveArmed;
+                    SetNotice(_attackMoveArmed ? "Attack-move armed; right-click a destination." : "Attack-move cancelled.");
+                    GetViewport().SetInputAsHandled();
+                    return;
+                case Key.X:
+                    StopSelected();
+                    GetViewport().SetInputAsHandled();
+                    return;
+                case Key.F:
+                    FocusSelection();
+                    GetViewport().SetInputAsHandled();
+                    return;
+                case Key.Home:
+                    CenterCameraOnMapCell(36);
+                    GetViewport().SetInputAsHandled();
+                    return;
+            }
+        }
+
+        if (@event is InputEventMouseMotion motion)
+        {
+            if (_draggingCamera && _camera is not null)
+            {
+                var scale = _camera.Size / Math.Max(1f, GetViewport().GetVisibleRect().Size.Y);
+                _camera.Position -= new Vector3(motion.Relative.X * scale, 0,
+                    motion.Relative.Y * scale * 1.65f);
+                ClampCamera();
+            }
+            if (_selecting && _selectionRect is not null)
+            {
+                var end = motion.Position;
+                _selectionRect.Position = new Vector2(Math.Min(_selectionStart.X, end.X), Math.Min(_selectionStart.Y, end.Y));
+                _selectionRect.Size = new Vector2(Math.Abs(end.X - _selectionStart.X), Math.Abs(end.Y - _selectionStart.Y));
+            }
+            return;
+        }
+
+        if (@event is not InputEventMouseButton mouse || _paused || _settingsOverlay is not null) return;
+        if (mouse.ButtonIndex == MouseButton.Middle)
+        {
+            _draggingCamera = mouse.Pressed;
+            GetViewport().SetInputAsHandled();
+            return;
+        }
+        if (mouse.ButtonIndex is MouseButton.WheelUp or MouseButton.WheelDown && mouse.Pressed)
+        {
+            if (_camera is not null)
+            {
+                _camera.Size = Math.Clamp(_camera.Size * (mouse.ButtonIndex == MouseButton.WheelUp ? 0.88f : 1.14f),
+                    16f, 104f);
+                ClampCamera();
+            }
+            GetViewport().SetInputAsHandled();
+            return;
+        }
+        if (mouse.ButtonIndex == MouseButton.Right && mouse.Pressed)
+        {
+            if (OverHud(mouse.Position) || !TryGetMapPosition(mouse.Position, out var destination)) return;
             if (_selected.Count > 0)
             {
                 var target = FindEntityAt(destination);
                 var enemy = target is not null && target.OwnerPlayerId != LocalPlayerId && target.OwnerPlayerId != 0;
-                var attackMove = Input.IsKeyPressed(Key.Shift);
+                var attackMove = _attackMoveArmed || Input.IsKeyPressed(Key.Shift);
                 var accepted = enemy
                     ? _simulation.SubmitCommand(new AttackTargetCommand(LocalPlayerId, _selected.ToArray(), target!.Id))
                     : attackMove
                         ? _simulation.SubmitCommand(new AttackMoveCommand(LocalPlayerId, _selected.ToArray(), destination))
                         : _simulation.SubmitCommand(new MoveUnitsCommand(LocalPlayerId, _selected.ToArray(), destination));
-                _notice = accepted ? (enemy ? "Attack order submitted." : "Movement order submitted.") : "Order rejected.";
+                SetNotice(accepted ? (enemy ? "Attack order submitted." :
+                    attackMove ? "Attack-move order submitted." : "Movement order submitted.") : "Order rejected.");
+                if (accepted)
+                {
+                    AddCommandMarker(enemy ? target!.Position : destination, enemy);
+                    _attackMoveArmed = false;
+                }
             }
             return;
         }
-        if (mouse.ButtonIndex != MouseButton.Left || OverHud(mouse.Position) || !TryGetMapPosition(mouse.Position, out var point)) return;
-        if (_placingBuilding)
+        if (mouse.ButtonIndex != MouseButton.Left) return;
+        if (mouse.Pressed)
         {
-            var placed = _simulation.SubmitCommand(new PlaceBuildingCommand(LocalPlayerId, _buildingToPlace, point));
-            _notice = placed ? $"{BuildingDefinitions.All[_buildingToPlace].DisplayName} site placed." : "Invalid site or insufficient territory.";
-            _placingBuilding = false;
+            if (OverHud(mouse.Position) || !TryGetMapPosition(mouse.Position, out var point)) return;
+            if (_placingBuilding)
+            {
+                var placed = _simulation.SubmitCommand(new PlaceBuildingCommand(LocalPlayerId, _buildingToPlace, point));
+                SetNotice(placed ? $"{BuildingDefinitions.All[_buildingToPlace].DisplayName} site placed." :
+                    "Invalid site or insufficient territory.");
+                _placingBuilding = false;
+                return;
+            }
+            _selectionStart = mouse.Position;
+            _selecting = true;
+            _selectionRect = new ColorRect
+            {
+                Color = new Color(0.9f, 0.78f, 0.35f, 0.22f),
+                MouseFilter = Control.MouseFilterEnum.Ignore,
+                Position = mouse.Position,
+                Size = Vector2.Zero,
+            };
+            _screen?.AddChild(_selectionRect);
             return;
         }
-        var picked = FindEntityAt(point);
-        if (!Input.IsKeyPressed(Key.Shift)) _selected.Clear();
-        if (picked is not null && picked.OwnerPlayerId == LocalPlayerId && !_selected.Contains(picked.Id))
-            _selected.Add(picked.Id);
+        if (!_selecting) return;
+        _selecting = false;
+        _selectionRect?.QueueFree();
+        _selectionRect = null;
+        var dragRect = new Rect2(_selectionStart, mouse.Position - _selectionStart).Abs();
+        if (dragRect.Size.Length() > 7)
+        {
+            if (!Input.IsKeyPressed(Key.Shift)) _selected.Clear();
+            foreach (var entity in _simulation.Entities.Values.Where(entity => entity.OwnerPlayerId == LocalPlayerId)
+                         .OrderBy(entity => entity.Id))
+            {
+                var screenPoint = _camera?.UnprojectPosition(new Vector3((float)entity.Position.X, 0.8f,
+                    (float)entity.Position.Y)) ?? new Vector2(-1, -1);
+                if (dragRect.HasPoint(screenPoint) && !_selected.Contains(entity.Id)) _selected.Add(entity.Id);
+            }
+        }
+        else
+        {
+            var picked = TryGetMapPosition(mouse.Position, out var point) ? FindEntityAt(point) : null;
+            if (!Input.IsKeyPressed(Key.Shift)) _selected.Clear();
+            if (picked is not null && picked.OwnerPlayerId == LocalPlayerId && !_selected.Contains(picked.Id))
+                _selected.Add(picked.Id);
+        }
         RefreshSelection();
     }
 
@@ -282,10 +458,49 @@ public partial class Main : Node
         if (Input.IsKeyPressed(Key.D) || Input.IsKeyPressed(Key.Right)) direction.X += 1;
         if (Input.IsKeyPressed(Key.W) || Input.IsKeyPressed(Key.Up)) direction.Y -= 1;
         if (Input.IsKeyPressed(Key.S) || Input.IsKeyPressed(Key.Down)) direction.Y += 1;
+        var viewportSize = GetViewport().GetVisibleRect().Size;
+        var mouse = GetViewport().GetMousePosition();
+        if (mouse.X <= 8) direction.X -= 1;
+        else if (mouse.X >= viewportSize.X - 8) direction.X += 1;
+        if (mouse.Y <= 8) direction.Y -= 1;
+        else if (mouse.Y >= viewportSize.Y - 8) direction.Y += 1;
         if (direction != Vector2.Zero)
-            _camera.Position += new Vector3(direction.X, 0, direction.Y).Normalized() * (float)(22 * delta);
-        if (Input.IsActionJustPressed("ui_page_up")) _camera.Size = Math.Max(18, _camera.Size * 0.9f);
-        if (Input.IsActionJustPressed("ui_page_down")) _camera.Size = Math.Min(90, _camera.Size * 1.1f);
+        {
+            var speed = 26f * Math.Max(0.65f, _camera.Size / 52f);
+            _camera.Position += new Vector3(direction.X, 0, direction.Y).Normalized() * (float)(speed * delta);
+            ClampCamera();
+        }
+        if (Input.IsActionJustPressed("ui_page_up")) { _camera.Size = Math.Max(16, _camera.Size * 0.9f); ClampCamera(); }
+        if (Input.IsActionJustPressed("ui_page_down")) { _camera.Size = Math.Min(104, _camera.Size * 1.1f); ClampCamera(); }
+    }
+
+    private void ClampCamera()
+    {
+        if (_simulation is null || _camera is null) return;
+        var size = GetViewport().GetVisibleRect().Size;
+        var aspect = size.Y <= 0 ? 1f : size.X / size.Y;
+        var halfX = _camera.Size * aspect * 0.47f;
+        var halfZ = _camera.Size * 0.58f;
+        var centerX = Math.Clamp(_camera.Position.X, Math.Min(halfX, _simulation.Width * 0.5f),
+            Math.Max(_simulation.Width - halfX, _simulation.Width * 0.5f));
+        var focusZ = _camera.Position.Z - CameraBackOffset;
+        focusZ = Math.Clamp(focusZ, Math.Min(halfZ, _simulation.Height * 0.5f),
+            Math.Max(_simulation.Height - halfZ, _simulation.Height * 0.5f));
+        _camera.Position = new Vector3(centerX, _camera.Position.Y, focusZ + CameraBackOffset);
+        _camera.LookAt(new Vector3(centerX, 0, focusZ), Vector3.Up);
+    }
+
+    private void FocusSelection()
+    {
+        if (_simulation is null || _camera is null || _selected.Count == 0) return;
+        var units = _selected.Where(id => _simulation.Entities.ContainsKey(id))
+            .Select(id => _simulation.Entities[id]).ToArray();
+        if (units.Length == 0) return;
+        var centerX = units.Average(entity => entity.Position.X);
+        var centerZ = units.Average(entity => entity.Position.Y);
+        _camera.Position = new Vector3((float)centerX, _camera.Position.Y,
+            (float)centerZ + CameraBackOffset);
+        ClampCamera();
     }
 
     private bool TryGetMapPosition(Vector2 screenPosition, out Vec2 point)
@@ -310,7 +525,15 @@ public partial class Main : Node
     private bool OverHud(Vector2 point) => point.X < 270 || point.X > GetViewport().GetVisibleRect().Size.X - 270 ||
         point.Y < 76 || point.Y > GetViewport().GetVisibleRect().Size.Y - 220;
 
-    private void SyncVisuals()
+    private void CapturePreviousPositions()
+    {
+        if (_simulation is null) return;
+        _previousPositions.Clear();
+        foreach (var entity in _simulation.Entities.Values.OrderBy(entity => entity.Id))
+            _previousPositions[entity.Id] = entity.Position;
+    }
+
+    private void SyncVisuals(float interpolation)
     {
         if (_simulation is null || _world is null) return;
         var alive = new HashSet<int>();
@@ -321,48 +544,161 @@ public partial class Main : Node
             {
                 visual = CreateVisual(entity);
                 _visuals[entity.Id] = visual;
-                _world.AddChild(visual);
+                _world.AddChild(visual.Root);
             }
-            visual.Position = new Vector3((float)entity.Position.X, 0.7f, (float)entity.Position.Y);
+            var previous = _previousPositions.GetValueOrDefault(entity.Id, entity.Position);
+            var x = previous.X + (entity.Position.X - previous.X) * interpolation;
+            var z = previous.Y + (entity.Position.Y - previous.Y) * interpolation;
+            visual.Root.Position = new Vector3((float)x, 0, (float)z);
+            visual.SelectionRing.Visible = _selected.Contains(entity.Id);
+            var damagedOrSelected = entity.Health < entity.MaxHealth || _selected.Contains(entity.Id);
+            visual.HealthBack.Visible = damagedOrSelected;
+            visual.HealthFill.Visible = damagedOrSelected;
+            var healthRatio = entity.MaxHealth <= 0 ? 0 : Math.Clamp((float)entity.Health / entity.MaxHealth, 0, 1);
+            visual.HealthFill.Scale = new Vector3(healthRatio, 1, 1);
+            visual.HealthFill.Position = new Vector3(-0.45f * (1 - healthRatio), 2.45f, 0);
+            var cargo = entity.Inventory.Amounts.Values.Sum();
+            visual.Cargo.Visible = entity.Kind == EntityKind.Carrier && cargo > 0;
+            visual.Cargo.Scale = new Vector3(1, Math.Clamp(cargo / 8f, 0.6f, 1.4f), 1);
         }
         foreach (var removed in _visuals.Keys.Where(id => !alive.Contains(id)).ToArray())
         {
-            _visuals[removed].QueueFree();
+            _visuals[removed].Root.QueueFree();
             _visuals.Remove(removed);
+            _previousPositions.Remove(removed);
         }
     }
 
-    private Node3D CreateVisual(Entity entity)
+    private VisualParts CreateVisual(Entity entity)
     {
         var root = new Node3D { Name = $"{entity.Kind}-{entity.Id}" };
-        var mesh = new MeshInstance3D
+        var unit = UnitDefinitions.All.ContainsKey(entity.Kind);
+        var building = BuildingDefinitions.All.ContainsKey(entity.Kind) || entity.Kind == EntityKind.ConstructionSite;
+        var body = new MeshInstance3D
         {
-            Mesh = UnitDefinitions.All.ContainsKey(entity.Kind)
-                ? new CapsuleMesh { Radius = 0.32f, Height = 1.25f }
-                : BuildingDefinitions.All.ContainsKey(entity.Kind) || entity.Kind == EntityKind.ConstructionSite
-                    ? new BoxMesh { Size = new Vector3(3, 1.5f, 3) }
-                    : new CylinderMesh { TopRadius = 0.22f, BottomRadius = 0.35f, Height = 1.5f },
+            Mesh = unit
+                ? new CapsuleMesh { Radius = 0.34f, Height = 1.35f }
+                : building
+                    ? new BoxMesh { Size = new Vector3(2.5f, 1.7f, 2.5f) }
+                    : entity.Kind == EntityKind.Tree
+                        ? new CylinderMesh { TopRadius = 0.12f, BottomRadius = 0.2f, Height = 1.4f }
+                        : new SphereMesh { Radius = entity.Kind == EntityKind.StoneDeposit ? 0.72f : 0.42f },
+            Position = new Vector3(0, unit ? 0.75f : building ? 0.9f : 0.7f, 0),
         };
-        var color = entity.OwnerPlayerId == LocalPlayerId ? new Color("477ed0") :
-            entity.OwnerPlayerId > 0 ? new Color("c6564e") : new Color("568447");
-        if (_selected.Contains(entity.Id)) color = new Color("f3d16f");
-        mesh.SetSurfaceOverrideMaterial(0, new StandardMaterial3D { AlbedoColor = color });
-        root.AddChild(mesh);
-        return root;
+        var color = unit || building
+            ? entity.OwnerPlayerId == LocalPlayerId ? new Color("477ed0") :
+                entity.OwnerPlayerId > 0 ? new Color("c6564e") : new Color("8c7655")
+            : entity.Kind == EntityKind.Tree ? new Color("665039")
+            : entity.Kind == EntityKind.StoneDeposit ? new Color("9a9b91")
+            : new Color("d1b56c");
+        body.SetSurfaceOverrideMaterial(0, new StandardMaterial3D { AlbedoColor = color, Roughness = 0.9f });
+        root.AddChild(body);
+        if (entity.Kind == EntityKind.Tree)
+        {
+            var canopy = new MeshInstance3D
+            {
+                Position = new Vector3(0, 1.5f, 0),
+                Mesh = new SphereMesh { Radius = 0.9f },
+            };
+            canopy.SetSurfaceOverrideMaterial(0, new StandardMaterial3D { AlbedoColor = new Color("386641") });
+            root.AddChild(canopy);
+        }
+        if (building)
+        {
+            var roof = new MeshInstance3D
+            {
+                Position = new Vector3(0, 1.9f, 0),
+                Mesh = new CylinderMesh { TopRadius = 0, BottomRadius = 1.9f, Height = 0.9f },
+            };
+            roof.SetSurfaceOverrideMaterial(0, new StandardMaterial3D { AlbedoColor = new Color("b68a50") });
+            root.AddChild(roof);
+        }
+        var ring = new MeshInstance3D
+        {
+            Mesh = new TorusMesh { InnerRadius = 0.52f, OuterRadius = 0.62f },
+            Position = new Vector3(0, 0.1f, 0),
+            Visible = false,
+        };
+        ring.SetSurfaceOverrideMaterial(0, new StandardMaterial3D { AlbedoColor = new Color("f5d875"), Emission = new Color("8f6e2b") });
+        root.AddChild(ring);
+        var healthBack = CreateBarMesh(new Color("2c201b"), new Vector3(0, 2.45f, 0));
+        var healthFill = CreateBarMesh(entity.OwnerPlayerId == LocalPlayerId ? new Color("79d16f") : new Color("df6258"),
+            new Vector3(0, 2.45f, 0));
+        root.AddChild(healthBack);
+        root.AddChild(healthFill);
+        var cargo = new MeshInstance3D
+        {
+            Mesh = new BoxMesh { Size = new Vector3(0.55f, 0.55f, 0.55f) },
+            Position = new Vector3(0.38f, 1.35f, 0.25f),
+            Visible = false,
+        };
+        cargo.SetSurfaceOverrideMaterial(0, new StandardMaterial3D { AlbedoColor = new Color("a96f3e") });
+        root.AddChild(cargo);
+        return new VisualParts(root, body, ring, healthBack, healthFill, cargo);
+    }
+
+    private static MeshInstance3D CreateBarMesh(Color color, Vector3 position)
+    {
+        var bar = new MeshInstance3D
+        {
+            Mesh = new BoxMesh { Size = new Vector3(0.9f, 0.08f, 0.08f) },
+            Position = position,
+        };
+        bar.SetSurfaceOverrideMaterial(0, new StandardMaterial3D { AlbedoColor = color, ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded });
+        return bar;
+    }
+
+    private void AddCommandMarker(Vec2 position, bool attack)
+    {
+        if (_world is null) return;
+        var marker = new Node3D
+        {
+            Name = attack ? "AttackMarker" : "MoveMarker",
+            Position = new Vector3((float)position.X, 0.12f, (float)position.Y),
+        };
+        var color = attack ? new Color("ec6153") : new Color("f4d36d");
+        var ring = new MeshInstance3D { Mesh = new TorusMesh { InnerRadius = 0.7f, OuterRadius = 0.82f } };
+        ring.SetSurfaceOverrideMaterial(0, new StandardMaterial3D { AlbedoColor = color, Emission = color });
+        marker.AddChild(ring);
+        var pin = new MeshInstance3D
+        {
+            Position = new Vector3(0, 0.65f, 0),
+            Mesh = new CylinderMesh { TopRadius = 0.04f, BottomRadius = 0.04f, Height = 1.2f },
+        };
+        pin.SetSurfaceOverrideMaterial(0, new StandardMaterial3D { AlbedoColor = color, Emission = color });
+        marker.AddChild(pin);
+        _world.AddChild(marker);
+        _commandMarkers.Add((marker, 2.2f));
+    }
+
+    private void UpdateCommandMarkers(float delta)
+    {
+        for (var index = _commandMarkers.Count - 1; index >= 0; index--)
+        {
+            var (node, remaining) = _commandMarkers[index];
+            remaining -= delta;
+            if (remaining <= 0)
+            {
+                node.QueueFree();
+                _commandMarkers.RemoveAt(index);
+            }
+            else
+                _commandMarkers[index] = (node, remaining);
+        }
     }
 
     private void ArmBuildingPlacement(EntityKind kind)
     {
         _buildingToPlace = kind;
         _placingBuilding = true;
-        _notice = $"Placement mode: {BuildingDefinitions.All[kind].DisplayName}. Left-click map to place; Esc cancels.";
+        SetNotice($"Placement mode: {BuildingDefinitions.All[kind].DisplayName}. Left-click map to place; Esc cancels.");
     }
 
     private void StopSelected()
     {
         if (_selected.Count == 0 || _simulation is null) return;
-        _notice = _simulation.SubmitCommand(new StopUnitsCommand(LocalPlayerId, _selected.ToArray()))
-            ? "Stop order submitted." : "Stop order rejected.";
+        SetNotice(_simulation.SubmitCommand(new StopUnitsCommand(LocalPlayerId, _selected.ToArray()))
+            ? "Stop order submitted." : "Stop order rejected.");
     }
 
     private void RefreshSelection()
@@ -393,15 +729,20 @@ public partial class Main : Node
         }
         if (entities.Any(entity => UnitDefinitions.All.ContainsKey(entity.Kind)))
         {
-            AddButton(_selectionActions, "Stop selected units", StopSelected);
-            AddButton(_selectionActions, "Attack-move (right-click)", () => _notice = "Shift + right-click a destination to attack-move.");
+            AddButton(_selectionActions, "Stop selected units [X]", StopSelected);
+            AddButton(_selectionActions, "Focus selection [F]", FocusSelection);
+            AddButton(_selectionActions, "Attack-move [G]", () =>
+            {
+                _attackMoveArmed = true;
+                SetNotice("Attack-move armed; right-click a destination.");
+            });
         }
     }
 
     private void Submit(IGameCommand command)
     {
         if (_simulation is null) return;
-        _notice = _simulation.SubmitCommand(command) ? "Command submitted." : "Command rejected by simulation.";
+        SetNotice(_simulation.SubmitCommand(command) ? "Command submitted." : "Command rejected by simulation.");
         RefreshSelection();
     }
 
@@ -426,9 +767,22 @@ public partial class Main : Node
             var y1 = (index / 8 + 1) * _simulation.Height / 8;
             var entities = _simulation.Entities.Values.Where(entity => entity.Position.X >= x0 && entity.Position.X < x1 &&
                 entity.Position.Y >= y0 && entity.Position.Y < y1).ToArray();
-            var color = entities.Any(entity => entity.OwnerPlayerId == LocalPlayerId) ? new Color("477ed0") :
-                entities.Any(entity => entity.OwnerPlayerId > 0) ? new Color("b94e48") :
-                entities.Length > 0 ? new Color("64804b") : new Color("313d37");
+            var localTerritory = 0;
+            var enemyTerritory = 0;
+            for (var y = y0; y < y1; y++)
+            for (var x = x0; x < x1; x++)
+            {
+                var owner = _simulation.GetTerritory(x, y);
+                if (owner == LocalPlayerId) localTerritory++;
+                else if (owner > 0) enemyTerritory++;
+            }
+            var color = entities.Any(entity => entity.OwnerPlayerId == LocalPlayerId) ||
+                        (localTerritory > 0 && localTerritory >= enemyTerritory) ? new Color("477ed0") :
+                entities.Any(entity => entity.OwnerPlayerId > 0) || enemyTerritory > 0 ? new Color("b94e48") :
+                entities.Any(entity => entity.Kind == EntityKind.StoneDeposit) ? new Color("aaa99a") :
+                entities.Any(entity => entity.Kind == EntityKind.Tree) ? new Color("66834c") :
+                _simulation.IsTerrainBlocked((x0 + x1) / 2, (y0 + y1) / 2) ? new Color("77766b") :
+                new Color("506b49");
             cell.AddThemeStyleboxOverride("normal", new StyleBoxFlat { BgColor = color });
         }
     }
@@ -436,8 +790,10 @@ public partial class Main : Node
     private void CenterCameraOnMapCell(int index)
     {
         if (_simulation is null || _camera is null) return;
-        _camera.Position = new Vector3((index % 8 + 0.5f) * _simulation.Width / 8f, _camera.Position.Y,
-            (index / 8 + 0.5f) * _simulation.Height / 8f);
+        var centerX = (index % 8 + 0.5f) * _simulation.Width / 8f;
+        var centerZ = (index / 8 + 0.5f) * _simulation.Height / 8f;
+        _camera.Position = new Vector3(centerX, _camera.Position.Y, centerZ + CameraBackOffset);
+        ClampCamera();
     }
 
     private void TogglePause()

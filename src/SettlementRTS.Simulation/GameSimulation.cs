@@ -76,6 +76,7 @@ public sealed class GameSimulation
         Array.Clear(_territory);
         Array.Clear(_terrainBlocked);
         Array.Clear(_blocked);
+        GenerateTestMapTerrain(configuration.Seed);
         _nextEntityId = 1;
         _nextJobId = 1;
         Tick = 0;
@@ -124,6 +125,41 @@ public sealed class GameSimulation
 
     private Vec2 ClampResourcePosition(Vec2 position) =>
         new(Math.Clamp(position.X, 1, Width - 2), Math.Clamp(position.Y, 1, Height - 2));
+
+    private void GenerateTestMapTerrain(int seed)
+    {
+        // A seeded, symmetric rock ridge creates a dependable narrow crossing while
+        // leaving broad, unobstructed areas around both starting positions.
+        var centerX = Width / 2;
+        var centerY = Height / 2;
+        for (var y = 1; y < Height - 1; y++)
+        {
+            if (y == centerY) continue;
+            for (var x = centerX - 1; x <= centerX + 1; x++)
+                _terrainBlocked[x, y] = true;
+        }
+
+        // Small obstacle clusters vary with the match seed without consuming the
+        // authoritative simulation RNG stream.
+        var mapRandom = new Random(unchecked(seed ^ 0x5E771E));
+        for (var side = 0; side < 2; side++)
+        {
+            var minX = side == 0 ? 9 : centerX + 5;
+            var maxX = side == 0 ? centerX - 6 : Width - 9;
+            if (maxX < minX) continue;
+            for (var cluster = 0; cluster < 7; cluster++)
+            {
+                var left = mapRandom.Next(minX, maxX + 1);
+                var top = mapRandom.Next(10, Math.Max(11, Height - 10));
+                var clusterWidth = mapRandom.Next(1, 3);
+                var clusterHeight = mapRandom.Next(1, 3);
+                for (var y = top; y < Math.Min(Height - 8, top + clusterHeight); y++)
+                for (var x = left; x < Math.Min(Width - 8, left + clusterWidth); x++)
+                    _terrainBlocked[x, y] = true;
+            }
+        }
+        RecalculateBlockedSpace();
+    }
 
     public bool Restart()
     {
@@ -321,6 +357,9 @@ public sealed class GameSimulation
 
     public bool IsBlocked(int x, int y) =>
         x >= 0 && y >= 0 && x < Width && y < Height && _blocked[x, y];
+
+    public bool IsTerrainBlocked(int x, int y) =>
+        x >= 0 && y >= 0 && x < Width && y < Height && _terrainBlocked[x, y];
 
     public bool IsValidBuildingPosition(EntityKind kind, int playerId, Vec2 position)
     {
