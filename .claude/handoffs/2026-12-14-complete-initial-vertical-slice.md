@@ -2,7 +2,7 @@
 
 Status: active
 Created: 2026-12-14 · Updated: 2026-12-14
-Next step: Implement WP-5 protocol and local multiplayer.
+Next step: Implement WP-6 Godot main menu and skirmish UI.
 
 ## Goal
 
@@ -113,13 +113,19 @@ Result:
 - Verification: `DOTNET_CLI_UI_LANGUAGE=en dotnet test SettlementRTS.slnx --nologo -v q` — passed, 35 tests.
 - Leftovers: no WP-4 blockers; result replay reconstructs the seeded match setup (not a command-history playback).
 
-### WP-5 Protocol and local multiplayer [ ]
+### WP-5 Protocol and local multiplayer [x]
 Depends on: WP-1
 Agent: task-worker
 Files: `src/SettlementRTS.Simulation/**`, `tests/SettlementRTS.Tests/**`
 Do: Extend explicit protocol and snapshot support, command replication, host authorization, invalid/outdated message handling, disconnect handling, and in-process host/remote tests.
 Check: protocol compatibility and local transport integration tests.
 Result:
+- Bumped explicit little-endian snapshot/command framing to protocol v2; added bounded decoding, validation, truncation/trailing-data rejection, and a stable compatibility fixture.
+- Added round-trip coverage for every `IGameCommand`, complete snapshot fields, malformed packets, host authorization, stale messages, and disconnects.
+- Added host/remote sessions over in-process transport; host-assigned player identity gates command submission.
+- Files: `src/SettlementRTS.Simulation/{NetworkProtocol,LocalTransport,LocalMultiplayerSession}.cs`; `tests/SettlementRTS.Tests/ProtocolTests.cs`.
+- Verification: `DOTNET_CLI_UI_LANGUAGE=en dotnet test SettlementRTS.slnx --nologo -v q` — passed, 42 tests.
+- Leftovers: transport remains in-process only; no external network transport is included in WP-5.
 
 ### WP-6 Godot main menu and skirmish UI [ ]
 Depends on: WP-4, WP-5
