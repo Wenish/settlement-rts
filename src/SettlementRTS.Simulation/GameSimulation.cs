@@ -76,7 +76,13 @@ public sealed class GameSimulation
 
     public bool RemoveEntity(int id)
     {
-        if (!_entities.Remove(id, out var entity)) return false;
+        if (!_entities.TryGetValue(id, out var entity)) return false;
+        foreach (var job in _transportJobs.Values.Where(job =>
+                     job.State is not (TransportJobState.Completed or TransportJobState.Cancelled) &&
+                     (job.SourceEntityId == id || job.DestinationEntityId == id || job.CarrierEntityId == id))
+                     .OrderBy(job => job.Id).ToList())
+            HandleTransportEntityRemoval(job, entity);
+        _entities.Remove(id);
         if (entity.AssignedWorkerId is int assignedId && _entities.TryGetValue(assignedId, out var assignedEntity))
         {
             if (entity.Profession != Profession.None)
@@ -108,13 +114,75 @@ public sealed class GameSimulation
         {
             owner.ChangePopulation(entity.Profession, -1);
         }
-        foreach (var job in _transportJobs.Values)
-        {
-            if (job.SourceEntityId == id || job.DestinationEntityId == id)
-                job.State = TransportJobState.Cancelled;
-        }
         RecalculateTerritory();
         return true;
+    }
+
+    private void HandleTransportEntityRemoval(TransportJob job, Entity removed)
+    {
+        if (job.CarrierEntityId == removed.Id)
+        {
+            ReturnTransportCargo(job, removed);
+            _entities.GetValueOrDefault(job.SourceEntityId)?.Inventory.ReleaseReservations(job.Id);
+            job.CarrierEntityId = null;
+            job.State = TransportJobState.Reserved;
+            if (!TryReserveJobSource(job))
+                CancelTransportJob(job);
+            return;
+        }
+
+        if (job.SourceEntityId == removed.Id &&
+            job.State is not (TransportJobState.MovingToDestination or TransportJobState.Delivering))
+        {
+            if (!TransferReservedSourceBeforeRemoval(job, removed) &&
+                !TryReassignSource(job, removed.Id))
+                CancelTransportJob(job);
+        }
+        if (job.DestinationEntityId == removed.Id)
+        {
+            if (removed.Kind == EntityKind.ConstructionSite || !TryReassignDestination(job, removed.Id))
+                CancelTransportJob(job);
+        }
+    }
+
+    private bool TransferReservedSourceBeforeRemoval(TransportJob job, Entity source)
+        {
+            if (!source.Inventory.ConsumeOutgoingReservation(job.Id, job.ResourceType, job.Amount))
+                return false;
+            var replacement = _entities.Values.Where(entity => entity.Id != source.Id &&
+                    entity.Id != job.DestinationEntityId && entity.OwnerPlayerId == job.OwnerPlayerId)
+                .OrderBy(entity => entity.Kind is EntityKind.Headquarters or EntityKind.Storage ? 0 : 1)
+                .ThenBy(entity => entity.Id).FirstOrDefault();
+            if (replacement is null)
+            {
+                if (_players.TryGetValue(job.OwnerPlayerId, out var owner))
+                    owner.Inventory.Add(job.ResourceType, job.Amount);
+                CancelTransportJob(job);
+                return true;
+            }
+            replacement.Inventory.Add(job.ResourceType, job.Amount);
+            job.SourceEntityId = replacement.Id;
+            if (!replacement.Inventory.TryReserveOutgoing(job.Id, job.ResourceType, job.Amount))
+                return false;
+            if (job.State == TransportJobState.MovingToSource &&
+                job.CarrierEntityId is int carrierId && _entities.TryGetValue(carrierId, out var carrier))
+                carrier.MoveTarget = replacement.Position;
+            return true;
+    }
+
+    private void ReturnTransportCargo(TransportJob job, Entity carrier)
+    {
+        if (carrier.Inventory.Get(job.ResourceType) < job.Amount) return;
+        if (!carrier.Inventory.TryRemove(job.ResourceType, job.Amount)) return;
+        var recipient = _entities.GetValueOrDefault(job.SourceEntityId);
+        if (recipient is null || recipient.Id == carrier.Id)
+            recipient = _entities.Values.Where(entity => entity.OwnerPlayerId == job.OwnerPlayerId &&
+                    entity.Id != carrier.Id && entity.Kind is EntityKind.Headquarters or EntityKind.Storage)
+                .OrderBy(entity => entity.Id).FirstOrDefault();
+        if (recipient is not null) recipient.Inventory.Add(job.ResourceType, job.Amount);
+        else if (_players.TryGetValue(job.OwnerPlayerId, out var owner))
+            owner.Inventory.Add(job.ResourceType, job.Amount);
+        else carrier.Inventory.Add(job.ResourceType, job.Amount);
     }
 
     public void SetBlocked(int x, int y, bool blocked)
@@ -188,9 +256,14 @@ public sealed class GameSimulation
             SetConstructionPriorityCommand value => SetConstructionPriority(value),
             SetWorkforceAssignmentCommand value => SetWorkforceAssignment(value),
             SetProductionPriorityCommand value => SetProductionPriority(value),
+            CreateTransportJobCommand value => CreateTransportJob(value),
             _ => false,
         };
     }
+
+    private bool CreateTransportJob(CreateTransportJobCommand command) =>
+        CreateTransportJob(command.ResourceType, command.Amount, command.SourceEntityId,
+            command.DestinationEntityId, command.PlayerId);
 
     private bool PlaceBuilding(PlaceBuildingCommand command)
     {
@@ -199,15 +272,6 @@ public sealed class GameSimulation
             !IsFinite(command.Position)) return false;
         if (!IsValidBuildingPosition(command.BuildingKind, command.PlayerId, command.Position)) return false;
 
-        var storage = _entities.Values
-            .Where(e => e.OwnerPlayerId == command.PlayerId &&
-                        e.Kind is EntityKind.Headquarters or EntityKind.Storage)
-            .ToList();
-        foreach (var cost in definition.ConstructionCosts)
-        {
-            var available = storage.Sum(e => e.Inventory.Get(cost.Key));
-            if (available < cost.Value) return false;
-        }
         var site = AddEntity(EntityKind.ConstructionSite, command.PlayerId, command.Position, 100);
         site.ConstructionKind = command.BuildingKind;
         site.ConstructionRemaining.Clear();
@@ -219,6 +283,7 @@ public sealed class GameSimulation
         for (var y = top; y < top + definition.FootprintHeight; y++)
             for (var x = left; x < left + definition.FootprintWidth; x++)
                 SetBlocked(x, y, true);
+        ScheduleConstructionDeliveries(site);
         return true;
     }
 
@@ -373,9 +438,16 @@ public sealed class GameSimulation
     private bool SetWorkforceAssignment(SetWorkforceAssignmentCommand command)
     {
         if (!_entities.TryGetValue(command.BuildingId, out var building) ||
-            building.OwnerPlayerId != command.PlayerId ||
-            !BuildingDefinitions.All.TryGetValue(building.Kind, out var definition) ||
-            definition.WorkerRequirement == 0) return false;
+            building.OwnerPlayerId != command.PlayerId) return false;
+        var isConstructionSite = building.Kind == EntityKind.ConstructionSite &&
+                                 building.ConstructionKind is { } constructionKind &&
+                                 BuildingDefinitions.All.ContainsKey(constructionKind);
+        if (!isConstructionSite &&
+            (!BuildingDefinitions.All.TryGetValue(building.Kind, out var definition) ||
+             definition.WorkerRequirement == 0)) return false;
+        var requiredProfession = isConstructionSite ? Profession.Builder :
+            BuildingDefinitions.All[building.Kind].WorkerProfession;
+        var workerCapacity = isConstructionSite ? 1 : BuildingDefinitions.All[building.Kind].WorkerRequirement;
         if (command.WorkerId is null)
         {
             var workerIds = building.AssignedWorkerIds.Append(building.AssignedWorkerId ?? -1)
@@ -394,11 +466,11 @@ public sealed class GameSimulation
             worker.OwnerPlayerId != command.PlayerId ||
             worker.Profession != Profession.FreeSettler ||
             worker.AssignedWorkerId != null ||
-            building.AssignedWorkerIds.Count >= definition.WorkerRequirement) return false;
+            building.AssignedWorkerIds.Count >= workerCapacity) return false;
         building.AddAssignedWorker(worker.Id);
         building.AssignedWorkerId ??= worker.Id;
         worker.AssignedWorkerId = building.Id;
-        SetProfession(worker, definition.WorkerProfession);
+        SetProfession(worker, requiredProfession);
         return true;
     }
 
@@ -513,21 +585,18 @@ public sealed class GameSimulation
         foreach (var site in _entities.Values.Where(e => e.Kind == EntityKind.ConstructionSite)
                      .OrderByDescending(e => e.ConstructionPriority).ThenBy(e => e.Id).ToList())
         {
-            if (site.ConstructionRemaining.Count > 0)
+            foreach (var remaining in site.ConstructionRemaining.ToList())
             {
-                foreach (var remaining in site.ConstructionRemaining.ToList())
-                {
-                    var source = _entities.Values.FirstOrDefault(e =>
-                        e.OwnerPlayerId == site.OwnerPlayerId &&
-                        e.Inventory.Get(remaining.Key) > 0);
-                    if (source == null) continue;
-                    if (source.Inventory.TryRemove(remaining.Key, 1))
-                        site.ConstructionRemaining[remaining.Key] = remaining.Value - 1;
-                    if (site.ConstructionRemaining[remaining.Key] == 0)
-                        site.ConstructionRemaining.Remove(remaining.Key);
-                }
+                var delivered = Math.Min(remaining.Value, site.Inventory.GetAvailable(remaining.Key));
+                if (delivered <= 0) continue;
+                site.Inventory.TryRemove(remaining.Key, delivered);
+                var missing = remaining.Value - delivered;
+                if (missing == 0) site.ConstructionRemaining.Remove(remaining.Key);
+                else site.ConstructionRemaining[remaining.Key] = missing;
             }
-            if (site.ConstructionRemaining.Count == 0)
+            ScheduleConstructionDeliveries(site);
+            if (site.ConstructionRemaining.Count == 0 && site.AssignedWorkerIds.Any(workerId =>
+                    _entities.TryGetValue(workerId, out var worker) && worker.Profession == Profession.Builder))
             {
                 var duration = site.ConstructionKind is { } kind &&
                                BuildingDefinitions.All.TryGetValue(kind, out var definition)
@@ -537,6 +606,8 @@ public sealed class GameSimulation
                 if (site.ConstructionProgress >= 1)
                     CompleteConstruction(site);
             }
+            else if (site.ConstructionRemaining.Count == 0)
+                site.CurrentTask = "MissingBuilder";
             else
             {
                 site.CurrentTask = "Waiting for " + string.Join(", ",
@@ -564,11 +635,18 @@ public sealed class GameSimulation
                      .OrderByDescending(e => e.ProductionPriority).ThenBy(e => e.Id).ToList())
         {
             var definition = BuildingDefinitions.All[building.Kind];
-            var staffCount = building.AssignedWorkerIds.Count;
-            if (staffCount == 0 && building.AssignedWorkerId != null) staffCount = 1;
-            if (!building.IsEnabled || staffCount < definition.WorkerRequirement) continue;
+            var qualifiedWorkers = building.AssignedWorkerIds.Count(workerId =>
+                _entities.TryGetValue(workerId, out var worker) &&
+                worker.Profession == definition.WorkerProfession &&
+                worker.AssignedWorkerId == building.Id);
+            if (!building.IsEnabled) continue;
+            if (qualifiedWorkers < definition.WorkerRequirement)
+            {
+                building.CurrentTask = "MissingWorkers";
+                continue;
+            }
             var recipe = definition.Recipes.FirstOrDefault(candidate =>
-                candidate.Inputs.All(input => building.Inventory.Get(input.Key) >= input.Value) &&
+                candidate.Inputs.All(input => building.Inventory.GetAvailable(input.Key) >= input.Value) &&
                 HasRequiredResourceNode(building, candidate) &&
                 (candidate.RequiredTool is not { } tool ||
                  building.Inventory.Get(tool) > 0 ||
@@ -583,8 +661,14 @@ public sealed class GameSimulation
             building.ProductionProgress += FixedDeltaSeconds / definition.ProductionDuration;
             if (building.ProductionProgress < 1) continue;
             building.ProductionProgress = 0;
+            if (recipe.Inputs.Any(input => building.Inventory.GetAvailable(input.Key) < input.Value))
+            {
+                building.CurrentTask = "MissingResources";
+                continue;
+            }
             foreach (var input in recipe.Inputs)
-                building.Inventory.TryRemove(input.Key, input.Value);
+                if (!building.Inventory.TryRemove(input.Key, input.Value))
+                    throw new InvalidOperationException("Validated production input became unavailable during a tick.");
             foreach (var output in recipe.Outputs)
                 building.Inventory.Add(output.Key, output.Value);
         }
@@ -619,38 +703,69 @@ public sealed class GameSimulation
         foreach (var job in _transportJobs.Values.Where(j => j.State != TransportJobState.Completed &&
                                                              j.State != TransportJobState.Cancelled).ToList())
         {
-            if (!_entities.TryGetValue(job.SourceEntityId, out var source) ||
-                !_entities.TryGetValue(job.DestinationEntityId, out var destination) ||
-                job.CarrierEntityId is not int carrierId ||
-                !_entities.TryGetValue(carrierId, out var carrier))
+            if (!_entities.TryGetValue(job.DestinationEntityId, out var destination))
             {
-                job.State = TransportJobState.Cancelled;
+                if (!TryReassignDestination(job, job.DestinationEntityId))
+                    CancelTransportJob(job);
                 continue;
             }
-            if (job.State == TransportJobState.Pending)
+            if (job.State is TransportJobState.Pending or TransportJobState.Reserved)
             {
+                if (!_entities.TryGetValue(job.SourceEntityId, out var source) && !TryReassignSource(job, job.SourceEntityId))
+                {
+                    CancelTransportJob(job);
+                    continue;
+                }
+                if (!_entities.TryGetValue(job.SourceEntityId, out source))
+                {
+                    CancelTransportJob(job);
+                    continue;
+                }
+                if (job.CarrierEntityId is not int carrierId || !_entities.TryGetValue(carrierId, out var carrier))
+                {
+                    carrier = FindAvailableCarrier(job.OwnerPlayerId, job.Id);
+                    if (carrier is null)
+                    {
+                        job.State = TransportJobState.Reserved;
+                        continue;
+                    }
+                    job.CarrierEntityId = carrier.Id;
+                }
                 job.State = TransportJobState.MovingToSource;
                 carrier.MoveTarget = source.Position;
             }
-            if (job.State == TransportJobState.MovingToSource &&
-                carrier.Position.LengthSquaredTo(source.Position) <= 0.25)
+            if (job.CarrierEntityId is not int assignedCarrierId ||
+                !_entities.TryGetValue(assignedCarrierId, out var assignedCarrier))
             {
-                if (!source.Inventory.TryRemove(job.ResourceType, job.Amount))
+                job.CarrierEntityId = null;
+                job.State = TransportJobState.Reserved;
+                continue;
+            }
+            if (job.State == TransportJobState.MovingToSource &&
+                _entities.TryGetValue(job.SourceEntityId, out var sourceEntity) &&
+                assignedCarrier.Position.LengthSquaredTo(sourceEntity.Position) <= 0.25)
+            {
+                if (!sourceEntity.Inventory.ConsumeOutgoingReservation(job.Id, job.ResourceType, job.Amount))
                 {
-                    job.State = TransportJobState.Cancelled;
+                    if (!TryReassignSource(job, sourceEntity.Id))
+                        CancelTransportJob(job);
                     continue;
                 }
-                carrier.Inventory.Add(job.ResourceType, job.Amount);
+                assignedCarrier.Inventory.Add(job.ResourceType, job.Amount);
                 job.State = TransportJobState.MovingToDestination;
-                carrier.MoveTarget = destination.Position;
+                assignedCarrier.MoveTarget = destination.Position;
             }
             if (job.State == TransportJobState.MovingToDestination &&
-                carrier.Position.LengthSquaredTo(destination.Position) <= 0.25)
+                assignedCarrier.Position.LengthSquaredTo(destination.Position) <= 0.25)
             {
-                carrier.Inventory.TryRemove(job.ResourceType, job.Amount);
-                destination.Inventory.Add(job.ResourceType, job.Amount);
+                if (!assignedCarrier.Inventory.TryRemove(job.ResourceType, job.Amount) ||
+                    !destination.Inventory.ConsumeIncomingReservation(job.Id, job.ResourceType, job.Amount))
+                {
+                    CancelTransportJob(job);
+                    continue;
+                }
                 job.State = TransportJobState.Completed;
-                carrier.MoveTarget = null;
+                assignedCarrier.MoveTarget = null;
             }
         }
     }
@@ -678,31 +793,116 @@ public sealed class GameSimulation
         }
     }
 
-    public void CreateTransportJob(ResourceType resource, int amount, int sourceId, int destinationId, int playerId)
+    private bool CreateTransportJob(ResourceType resource, int amount, int sourceId, int destinationId, int playerId)
     {
         if (!_entities.TryGetValue(sourceId, out var source) ||
-            !_entities.TryGetValue(destinationId, out var destination)) return;
-        if (!source.Inventory.TryRemove(resource, amount)) return;
-        var carrier = _entities.Values.FirstOrDefault(e =>
-            e.OwnerPlayerId == playerId && e.Kind == EntityKind.Carrier &&
-            !_transportJobs.Values.Any(j => j.CarrierEntityId == e.Id &&
-                                            j.State is not (TransportJobState.Completed or TransportJobState.Cancelled)));
-        if (carrier == null)
+            !_entities.TryGetValue(destinationId, out var destination) ||
+            amount <= 0 || source.OwnerPlayerId != playerId || destination.OwnerPlayerId != playerId ||
+            source.Id == destination.Id) return false;
+        var id = _nextJobId;
+        if (!source.Inventory.TryReserveOutgoing(id, resource, amount) ||
+            !destination.Inventory.TryReserveIncoming(id, resource, amount))
         {
-            source.Inventory.Add(resource, amount);
-            return;
+            source.Inventory.ReleaseReservations(id);
+            destination.Inventory.ReleaseReservations(id);
+            return false;
         }
-        source.Inventory.Add(resource, amount);
-        _transportJobs[_nextJobId] = new TransportJob
+        var job = new TransportJob
         {
-            Id = _nextJobId++,
+            Id = id,
             ResourceType = resource,
             Amount = amount,
             SourceEntityId = sourceId,
             DestinationEntityId = destinationId,
-            CarrierEntityId = carrier.Id,
+            OwnerPlayerId = playerId,
+            CarrierEntityId = FindAvailableCarrier(playerId, id)?.Id,
             Priority = 100,
+            State = TransportJobState.Reserved,
         };
+        _nextJobId++;
+        _transportJobs[job.Id] = job;
+        return true;
+    }
+
+    private Entity? FindAvailableCarrier(int playerId, int jobId) =>
+        _entities.Values.Where(entity => entity.OwnerPlayerId == playerId && entity.Kind == EntityKind.Carrier &&
+            !_transportJobs.Values.Any(job => job.Id != jobId && job.CarrierEntityId == entity.Id &&
+                job.State is not (TransportJobState.Completed or TransportJobState.Cancelled)))
+            .OrderBy(entity => entity.Id).FirstOrDefault();
+
+    private bool TryReserveJobSource(TransportJob job)
+    {
+        return _entities.TryGetValue(job.SourceEntityId, out var source) &&
+               source.Inventory.TryReserveOutgoing(job.Id, job.ResourceType, job.Amount);
+    }
+
+    private bool TryReassignSource(TransportJob job, int excludedId)
+    {
+        _entities.GetValueOrDefault(job.SourceEntityId)?.Inventory.ReleaseReservations(job.Id);
+        var source = _entities.Values.Where(entity => entity.Id != excludedId &&
+                entity.OwnerPlayerId == job.OwnerPlayerId &&
+                entity.Inventory.GetAvailable(job.ResourceType) >= job.Amount)
+            .OrderBy(entity => entity.Position.LengthSquaredTo(
+                _entities.GetValueOrDefault(job.DestinationEntityId)?.Position ?? Vec2.Zero))
+            .ThenBy(entity => entity.Id).FirstOrDefault();
+        if (source is null || !source.Inventory.TryReserveOutgoing(job.Id, job.ResourceType, job.Amount))
+            return false;
+        job.SourceEntityId = source.Id;
+        if (job.State == TransportJobState.MovingToSource &&
+            job.CarrierEntityId is int carrierId && _entities.TryGetValue(carrierId, out var carrier))
+            carrier.MoveTarget = source.Position;
+        return true;
+    }
+
+    private bool TryReassignDestination(TransportJob job, int excludedId)
+    {
+        _entities.GetValueOrDefault(job.DestinationEntityId)?.Inventory.ReleaseReservations(job.Id);
+        var destination = _entities.Values.Where(entity => entity.Id != excludedId &&
+                entity.Id != job.SourceEntityId && entity.OwnerPlayerId == job.OwnerPlayerId &&
+                entity.Kind is EntityKind.Headquarters or EntityKind.Storage)
+            .OrderBy(entity => entity.Position.LengthSquaredTo(
+                _entities.GetValueOrDefault(job.SourceEntityId)?.Position ?? Vec2.Zero))
+            .ThenBy(entity => entity.Id).FirstOrDefault();
+        if (destination is null || !destination.Inventory.TryReserveIncoming(job.Id, job.ResourceType, job.Amount))
+            return false;
+        job.DestinationEntityId = destination.Id;
+        if (job.State == TransportJobState.MovingToDestination &&
+            job.CarrierEntityId is int carrierId && _entities.TryGetValue(carrierId, out var carrier))
+            carrier.MoveTarget = destination.Position;
+        return true;
+    }
+
+    private void CancelTransportJob(TransportJob job)
+    {
+        if (job.CarrierEntityId is int carrierId && _entities.TryGetValue(carrierId, out var carrier))
+        {
+            ReturnTransportCargo(job, carrier);
+            carrier.MoveTarget = null;
+        }
+        _entities.GetValueOrDefault(job.SourceEntityId)?.Inventory.ReleaseReservations(job.Id);
+        _entities.GetValueOrDefault(job.DestinationEntityId)?.Inventory.ReleaseReservations(job.Id);
+        job.State = TransportJobState.Cancelled;
+    }
+
+    private void ScheduleConstructionDeliveries(Entity site)
+    {
+        foreach (var remaining in site.ConstructionRemaining.OrderBy(pair => pair.Key).ToList())
+        {
+            var covered = site.Inventory.Get(remaining.Key) + site.Inventory.GetReservedIncoming(remaining.Key);
+            var need = remaining.Value - covered;
+            while (need > 0)
+            {
+                var source = _entities.Values.Where(entity => entity.Id != site.Id &&
+                        entity.OwnerPlayerId == site.OwnerPlayerId &&
+                        entity.Inventory.GetAvailable(remaining.Key) > 0)
+                    .OrderBy(entity => entity.Position.LengthSquaredTo(site.Position))
+                    .ThenBy(entity => entity.Id).FirstOrDefault();
+                if (source is null) break;
+                var amount = Math.Min(need, source.Inventory.GetAvailable(remaining.Key));
+                if (!CreateTransportJob(remaining.Key, amount, source.Id, site.Id, site.OwnerPlayerId)) break;
+                need -= amount;
+            }
+        }
     }
 
     private void UpdateVictory()

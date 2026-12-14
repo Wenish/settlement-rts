@@ -2,7 +2,7 @@
 
 Status: active
 Created: 2026-12-14 · Updated: 2026-12-14
-Next step: Implement WP-1 simulation data model and command validation.
+Next step: Implement WP-3 navigation and military systems.
 
 ## Goal
 
@@ -69,13 +69,20 @@ Result:
 - Verification: `dotnet test SettlementRTS.slnx --nologo -v q` — passed, 22 tests.
 - Leftovers: later WPs own full economy/logistics lifecycle, navigation, AI, and protocol extensions.
 
-### WP-2 Logistics, production, and construction lifecycle [ ]
+### WP-2 Logistics, production, and construction lifecycle [x]
 Depends on: WP-1
 Agent: task-worker
 Files: `src/SettlementRTS.Simulation/**`, `tests/SettlementRTS.Tests/**`
 Do: Implement reservation-safe transport jobs, physical inventories, production recipes, assigned workers, carrier lifecycle, construction material delivery, and building completion.
 Check: economic chain integration test plus transport/conservation tests.
 Result:
+- Added command-driven transport jobs with outgoing/incoming reservations, carrier assignment, safe endpoint reassignment, cancellation, and cargo recovery.
+- Construction now reserves and delivers materials, reports missing goods, requires an assigned builder, and completes as the exact requested building kind.
+- Production consumes data-driven recipe inputs atomically; worker assignments and population accounting remain simulation-controlled.
+- Added transport conservation/invalidation, wood/stone/sawmill chain, construction delivery/completion, and missing-material tests.
+- Files: `src/SettlementRTS.Simulation/{Commands,GameSimulation,SimulationTypes,TransportJob}.cs`; `tests/SettlementRTS.Tests/SimulationTests.cs`.
+- Verification: `dotnet test SettlementRTS.slnx --nologo -v q` — passed, 26 tests.
+- Leftovers: WP-1 `UnitDefinitions.cs` remains untracked; untouched by WP-2.
 
 ### WP-3 Navigation and military systems [ ]
 Depends on: WP-1

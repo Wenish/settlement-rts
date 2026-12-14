@@ -17,3 +17,9 @@ public sealed record SetBuildingEnabledCommand(int PlayerId, int BuildingId, boo
 public sealed record SetConstructionPriorityCommand(int PlayerId, int ConstructionSiteId, int Priority) : IGameCommand;
 public sealed record SetWorkforceAssignmentCommand(int PlayerId, int BuildingId, int? WorkerId) : IGameCommand;
 public sealed record SetProductionPriorityCommand(int PlayerId, int BuildingId, int Priority) : IGameCommand;
+public sealed record CreateTransportJobCommand(
+    int PlayerId,
+    ResourceType ResourceType,
+    int Amount,
+    int SourceEntityId,
+    int DestinationEntityId) : IGameCommand;

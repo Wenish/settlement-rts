@@ -169,10 +169,16 @@ public enum TransportJobState
 public sealed class Inventory
 {
     private readonly Dictionary<ResourceType, int> _amounts = new();
+    private readonly Dictionary<(int JobId, ResourceType Resource), int> _outgoingReservations = new();
+    private readonly Dictionary<(int JobId, ResourceType Resource), int> _incomingReservations = new();
 
     public IReadOnlyDictionary<ResourceType, int> Amounts => _amounts;
 
     public int Get(ResourceType type) => _amounts.GetValueOrDefault(type);
+    public int GetAvailable(ResourceType type) =>
+        Math.Max(0, Get(type) - _outgoingReservations.Where(pair => pair.Key.Resource == type).Sum(pair => pair.Value));
+    public int GetReservedIncoming(ResourceType type) =>
+        _incomingReservations.Where(pair => pair.Key.Resource == type).Sum(pair => pair.Value);
 
     public bool Add(ResourceType type, int amount)
     {
@@ -183,9 +189,48 @@ public sealed class Inventory
 
     public bool TryRemove(ResourceType type, int amount)
     {
-        if (amount < 0 || Get(type) < amount) return false;
+        if (amount < 0 || GetAvailable(type) < amount) return false;
         _amounts[type] = Get(type) - amount;
         return true;
+    }
+
+    internal bool TryReserveOutgoing(int jobId, ResourceType type, int amount)
+    {
+        if (amount <= 0 || GetAvailable(type) < amount) return false;
+        _outgoingReservations[(jobId, type)] = amount;
+        return true;
+    }
+
+    internal bool TryReserveIncoming(int jobId, ResourceType type, int amount)
+    {
+        if (amount <= 0 || _incomingReservations.ContainsKey((jobId, type))) return false;
+        _incomingReservations[(jobId, type)] = amount;
+        return true;
+    }
+
+    internal bool ConsumeOutgoingReservation(int jobId, ResourceType type, int amount)
+    {
+        if (!_outgoingReservations.TryGetValue((jobId, type), out var reserved) ||
+            reserved != amount || Get(type) < amount) return false;
+        _outgoingReservations.Remove((jobId, type));
+        _amounts[type] = Get(type) - amount;
+        return true;
+    }
+
+    internal bool ConsumeIncomingReservation(int jobId, ResourceType type, int amount)
+    {
+        if (!_incomingReservations.TryGetValue((jobId, type), out var reserved) || reserved != amount)
+            return false;
+        _incomingReservations.Remove((jobId, type));
+        return Add(type, amount);
+    }
+
+    internal void ReleaseReservations(int jobId)
+    {
+        foreach (var key in _outgoingReservations.Keys.Where(key => key.JobId == jobId).ToArray())
+            _outgoingReservations.Remove(key);
+        foreach (var key in _incomingReservations.Keys.Where(key => key.JobId == jobId).ToArray())
+            _incomingReservations.Remove(key);
     }
 }
 
@@ -202,7 +247,7 @@ public sealed class Entity
     public Vec2? MoveTarget { get; set; }
     public int? AttackTargetId { get; set; }
     public Inventory Inventory { get; } = new();
-    public int? AssignedWorkerId { get; set; }
+    public int? AssignedWorkerId { get; internal set; }
     public IReadOnlyCollection<int> AssignedWorkerIds => _assignedWorkerIds;
     public double ProductionProgress { get; set; }
     public double ConstructionProgress { get; set; }

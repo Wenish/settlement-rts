@@ -207,14 +207,71 @@ public class SimulationTests
         var simulation = CreateMatch();
         var source = simulation.AddEntity(EntityKind.Storage, 1, new Vec2(5, 5));
         var destination = simulation.AddEntity(EntityKind.Headquarters, 1, new Vec2(10, 10));
+        simulation.AddEntity(EntityKind.Headquarters, 2, new Vec2(55, 55));
         var carrier = simulation.AddEntity(EntityKind.Carrier, 1, new Vec2(5, 5));
         source.Inventory.Add(ResourceType.Logs, 2);
         var before = source.Inventory.Get(ResourceType.Logs);
 
-        simulation.CreateTransportJob(ResourceType.Logs, 2, source.Id, destination.Id, 1);
+        Assert.True(simulation.SubmitCommand(new CreateTransportJobCommand(1, ResourceType.Logs, 2,
+            source.Id, destination.Id)));
         Assert.Equal(before, source.Inventory.Get(ResourceType.Logs));
         Assert.Single(simulation.TransportJobs);
         Assert.Equal(carrier.Id, simulation.TransportJobs.Values.Single().CarrierEntityId);
+        Assert.Equal(0, source.Inventory.GetAvailable(ResourceType.Logs));
+        Assert.False(simulation.SubmitCommand(new CreateTransportJobCommand(1, ResourceType.Logs, 1,
+            source.Id, destination.Id)));
+        for (var i = 0; i < 80; i++) simulation.AdvanceTick();
+        Assert.Equal(0, source.Inventory.Get(ResourceType.Logs));
+        Assert.True(destination.Inventory.Get(ResourceType.Logs) == 2,
+            $"tick={simulation.Tick}, state={simulation.State}, job={simulation.TransportJobs.Values.Single().State}, carrier={carrier.Position}, target={carrier.MoveTarget}, cargo={carrier.Inventory.Get(ResourceType.Logs)}, blocked={simulation.IsBlocked(5, 5)}");
+        Assert.Equal(TransportJobState.Completed, simulation.TransportJobs.Values.Single().State);
+    }
+
+    [Fact]
+    public void TransportCancellationAfterPickupReturnsCargoAndReleasesReservations()
+    {
+        var simulation = CreateMatch();
+        var source = simulation.AddEntity(EntityKind.Storage, 1, new Vec2(5, 5));
+        var destination = simulation.AddEntity(EntityKind.Storage, 1, new Vec2(15, 5));
+        var carrier = simulation.AddEntity(EntityKind.Carrier, 1, new Vec2(5, 5));
+        source.Inventory.Add(ResourceType.Stone, 3);
+        Assert.True(simulation.SubmitCommand(new CreateTransportJobCommand(1, ResourceType.Stone, 3,
+            source.Id, destination.Id)));
+
+        simulation.AdvanceTick();
+        Assert.Equal(0, source.Inventory.Get(ResourceType.Stone));
+        Assert.Equal(3, carrier.Inventory.Get(ResourceType.Stone));
+        Assert.True(simulation.RemoveEntity(destination.Id));
+
+        Assert.Equal(3, source.Inventory.Get(ResourceType.Stone));
+        Assert.Equal(TransportJobState.Cancelled, simulation.TransportJobs.Values.Single().State);
+        Assert.Equal(0, source.Inventory.GetReservedIncoming(ResourceType.Stone));
+    }
+
+    [Fact]
+    public void TransportReassignsInvalidSourceAndDestinationWithoutLosingGoods()
+    {
+        var simulation = CreateMatch();
+        var source = simulation.AddEntity(EntityKind.Storage, 1, new Vec2(5, 5));
+        var replacementSource = simulation.AddEntity(EntityKind.Storage, 1, new Vec2(6, 5));
+        var destination = simulation.AddEntity(EntityKind.Storage, 1, new Vec2(15, 5));
+        var fallbackDestination = simulation.AddEntity(EntityKind.Storage, 1, new Vec2(10, 5));
+        var carrier = simulation.AddEntity(EntityKind.Carrier, 1, new Vec2(6, 5));
+        source.Inventory.Add(ResourceType.Logs, 2);
+        replacementSource.Inventory.Add(ResourceType.Logs, 2);
+        Assert.True(simulation.SubmitCommand(new CreateTransportJobCommand(1, ResourceType.Logs, 2,
+            source.Id, destination.Id)));
+
+        Assert.True(simulation.RemoveEntity(source.Id));
+        var job = Assert.Single(simulation.TransportJobs.Values);
+        Assert.Equal(replacementSource.Id, job.SourceEntityId);
+        Assert.True(simulation.RemoveEntity(destination.Id));
+        Assert.Equal(fallbackDestination.Id, job.DestinationEntityId);
+        for (var i = 0; i < 100; i++) simulation.AdvanceTick();
+        Assert.Equal(TransportJobState.Completed, job.State);
+        Assert.Equal(2, fallbackDestination.Inventory.Get(ResourceType.Logs));
+        Assert.Equal(2, replacementSource.Inventory.Get(ResourceType.Logs));
+        Assert.Equal(0, carrier.Inventory.Get(ResourceType.Logs));
     }
 
     [Fact]
@@ -226,6 +283,8 @@ public class SimulationTests
         var hq = simulation.Entities.Values.First(e => e.Kind == EntityKind.Headquarters && e.OwnerPlayerId == 1);
         hq.Inventory.Add(ResourceType.Planks, 4);
         hq.Inventory.Add(ResourceType.Stone, 2);
+        simulation.AddEntity(EntityKind.Carrier, 1, hq.Position);
+        var builder = simulation.AddEntity(EntityKind.Settler, 1, new Vec2(4, 4));
         var position = new Vec2(6, 6);
         Assert.True(simulation.IsValidBuildingPosition(EntityKind.Residence, 1, position),
             $"Invalid placement; territory={simulation.GetTerritory(8, 8)}, blocked={simulation.IsBlocked(8, 8)}");
@@ -233,11 +292,13 @@ public class SimulationTests
         var site = Assert.Single(simulation.Entities.Values,
             e => e.Kind == EntityKind.ConstructionSite);
         Assert.True(site.ConstructionRemaining.Count > 0);
-        foreach (var count in Enumerable.Range(0, 250))
+        Assert.True(simulation.SubmitCommand(new SetWorkforceAssignmentCommand(1, site.Id, builder.Id)));
+        for (var count = 0; count < 450; count++)
             simulation.AdvanceTick();
         Assert.DoesNotContain(site.Id, simulation.Entities.Keys);
         Assert.Contains(simulation.Entities.Values,
             e => e.OwnerPlayerId == 1 && e.Kind == EntityKind.Residence);
+        Assert.Equal(Profession.FreeSettler, builder.Profession);
     }
 
     [Fact]
@@ -245,11 +306,78 @@ public class SimulationTests
     {
         var simulation = CreateMatch();
         var sawmill = simulation.AddEntity(EntityKind.Sawmill, 1, new Vec2(8, 8));
-        sawmill.AssignedWorkerId = 1;
+        var worker = simulation.AddEntity(EntityKind.Settler, 1, new Vec2(7, 8));
+        Assert.True(simulation.SubmitCommand(new SetWorkforceAssignmentCommand(1, sawmill.Id, worker.Id)));
         sawmill.Inventory.Add(ResourceType.Logs, 1);
         for (var i = 0; i < 110; i++) simulation.AdvanceTick();
         Assert.True(sawmill.Inventory.Get(ResourceType.Planks) == 1,
             $"Expected 1 plank; progress={sawmill.ProductionProgress}, logs={sawmill.Inventory.Get(ResourceType.Logs)}, task={sawmill.CurrentTask}");
+    }
+
+    [Fact]
+    public void WoodAndStoneRecipesFeedDataDrivenProduction()
+    {
+        var simulation = CreateMatch();
+        var woodcutter = simulation.AddEntity(EntityKind.Woodcutter, 1, new Vec2(8, 8));
+        var sawmill = simulation.AddEntity(EntityKind.Sawmill, 1, new Vec2(14, 8));
+        var stonecutter = simulation.AddEntity(EntityKind.Stonecutter, 1, new Vec2(20, 8));
+        var carrier = simulation.AddEntity(EntityKind.Carrier, 1, new Vec2(8, 8));
+        simulation.AddEntity(EntityKind.Tree, 0, new Vec2(9, 9));
+        simulation.AddEntity(EntityKind.StoneDeposit, 0, new Vec2(21, 9));
+        var woodworker = simulation.AddEntity(EntityKind.Settler, 1, new Vec2(8, 7));
+        var millworker = simulation.AddEntity(EntityKind.Settler, 1, new Vec2(14, 7));
+        var stoneworker = simulation.AddEntity(EntityKind.Settler, 1, new Vec2(20, 7));
+        woodworker.Inventory.Add(ResourceType.Axe, 1);
+        stoneworker.Inventory.Add(ResourceType.Pickaxe, 1);
+        Assert.True(simulation.SubmitCommand(new SetWorkforceAssignmentCommand(1, woodcutter.Id, woodworker.Id)));
+        Assert.True(simulation.SubmitCommand(new SetWorkforceAssignmentCommand(1, sawmill.Id, millworker.Id)));
+        Assert.True(simulation.SubmitCommand(new SetWorkforceAssignmentCommand(1, stonecutter.Id, stoneworker.Id)));
+
+        for (var i = 0; i < 105; i++) simulation.AdvanceTick();
+        Assert.Equal(1, woodcutter.Inventory.Get(ResourceType.Logs));
+        Assert.Equal(1, stonecutter.Inventory.Get(ResourceType.Stone));
+        Assert.True(simulation.SubmitCommand(new CreateTransportJobCommand(1, ResourceType.Logs, 1,
+            woodcutter.Id, sawmill.Id)));
+        for (var i = 0; i < 180; i++) simulation.AdvanceTick();
+        Assert.Equal(1, carrier.Inventory.Get(ResourceType.Logs) + sawmill.Inventory.Get(ResourceType.Logs) +
+                        sawmill.Inventory.Get(ResourceType.Planks));
+        Assert.Equal(1, sawmill.Inventory.Get(ResourceType.Planks));
+        Assert.Equal(1, woodcutter.Inventory.Get(ResourceType.Logs));
+        Assert.Equal(0, sawmill.Inventory.Get(ResourceType.Logs));
+        Assert.Equal(2, woodcutter.Inventory.Get(ResourceType.Logs) +
+                        carrier.Inventory.Get(ResourceType.Logs) +
+                        sawmill.Inventory.Get(ResourceType.Logs) +
+                        sawmill.Inventory.Get(ResourceType.Planks));
+    }
+
+    [Fact]
+    public void ConstructionReportsMissingMaterialsAndRequiresAnAssignedBuilder()
+    {
+        var simulation = CreateMatch();
+        var hq = simulation.AddEntity(EntityKind.Headquarters, 1, new Vec2(2, 2));
+        simulation.AddEntity(EntityKind.Headquarters, 2, new Vec2(55, 55));
+        simulation.AddEntity(EntityKind.Carrier, 1, hq.Position);
+        var builder = simulation.AddEntity(EntityKind.Settler, 1, new Vec2(4, 4));
+        var extraWorker = simulation.AddEntity(EntityKind.Settler, 1, new Vec2(5, 4));
+        var position = new Vec2(7, 7);
+        Assert.True(simulation.SubmitCommand(new PlaceBuildingCommand(1, EntityKind.SmallResidence, position)));
+        var site = Assert.Single(simulation.Entities.Values, entity => entity.Kind == EntityKind.ConstructionSite);
+        Assert.Equal(new Dictionary<ResourceType, int>
+        {
+            [ResourceType.Planks] = 3,
+            [ResourceType.Stone] = 1,
+        }, site.ConstructionRemaining);
+        Assert.True(simulation.SubmitCommand(new SetWorkforceAssignmentCommand(1, site.Id, builder.Id)));
+        Assert.False(simulation.SubmitCommand(new SetWorkforceAssignmentCommand(1, site.Id, extraWorker.Id)));
+        simulation.AdvanceTick();
+        Assert.StartsWith("Waiting for", site.CurrentTask);
+        Assert.Equal(1, simulation.Players[1].ProfessionPopulation[Profession.Builder]);
+
+        hq.Inventory.Add(ResourceType.Planks, 3);
+        hq.Inventory.Add(ResourceType.Stone, 1);
+        for (var i = 0; i < 400; i++) simulation.AdvanceTick();
+        Assert.Contains(simulation.Entities.Values, entity =>
+            entity.Kind == EntityKind.SmallResidence && entity.Position == position);
     }
 
     [Fact]
