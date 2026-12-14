@@ -237,6 +237,7 @@ public sealed class Inventory
 public sealed class Entity
 {
     private readonly HashSet<int> _assignedWorkerIds = new();
+    private readonly List<Vec2> _path = new();
     public int Id { get; init; }
     public EntityKind Kind { get; init; }
     public int OwnerPlayerId { get; set; }
@@ -245,7 +246,14 @@ public sealed class Entity
     public int Health { get; set; } = 100;
     public int MaxHealth { get; set; } = 100;
     public Vec2? MoveTarget { get; set; }
+    public IReadOnlyList<Vec2> Path => _path;
+    internal int PathIndex { get; set; }
+    internal int PathRequestVersion { get; set; }
+    internal bool PathRequestPending { get; set; }
+    internal Vec2? PathRequestedDestination { get; set; }
     public int? AttackTargetId { get; set; }
+    public bool IsAttackMoving { get; internal set; }
+    public Vec2? AttackMoveDestination { get; internal set; }
     public Inventory Inventory { get; } = new();
     public int? AssignedWorkerId { get; internal set; }
     public IReadOnlyCollection<int> AssignedWorkerIds => _assignedWorkerIds;
@@ -262,6 +270,12 @@ public sealed class Entity
     internal bool AddAssignedWorker(int workerId) => _assignedWorkerIds.Add(workerId);
     internal void RemoveAssignedWorker(int workerId) => _assignedWorkerIds.Remove(workerId);
     internal void ClearAssignedWorkers() => _assignedWorkerIds.Clear();
+    internal void SetPath(IEnumerable<Vec2> path)
+    {
+        _path.Clear();
+        _path.AddRange(path);
+        PathIndex = 0;
+    }
 }
 
 public sealed class Player

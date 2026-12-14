@@ -7,11 +7,14 @@ public sealed class GameSimulation
     private readonly Dictionary<int, Player> _players = new();
     private readonly Dictionary<int, Team> _teams = new();
     private readonly Dictionary<int, TransportJob> _transportJobs = new();
+    private readonly Queue<(int EntityId, int Version)> _pathRequests = new();
     private readonly Random _random;
     private readonly int[,] _territory;
+    private readonly bool[,] _terrainBlocked;
     private readonly bool[,] _blocked;
     private int _nextEntityId = 1;
     private int _nextJobId = 1;
+    private const int PathRecalculationBudgetPerTick = 8;
 
     public int Tick { get; private set; }
     public MatchState State { get; private set; } = MatchState.Configuring;
@@ -30,6 +33,7 @@ public sealed class GameSimulation
         Seed = seed;
         _random = new Random(seed);
         _territory = new int[width, height];
+        _terrainBlocked = new bool[width, height];
         _blocked = new bool[width, height];
     }
 
@@ -52,16 +56,19 @@ public sealed class GameSimulation
         State = MatchState.Configuring;
     }
 
-    public Entity AddEntity(EntityKind kind, int owner, Vec2 position, int health = 100)
+    public Entity AddEntity(EntityKind kind, int owner, Vec2 position, int? health = null)
     {
+        var maxHealth = health ??
+            (BuildingDefinitions.All.TryGetValue(kind, out var buildingDefinition) ? buildingDefinition.Health :
+                UnitDefinitions.All.TryGetValue(kind, out var healthDefinition) ? healthDefinition.Health : 100);
         var entity = new Entity
         {
             Id = _nextEntityId++,
             Kind = kind,
             OwnerPlayerId = owner,
             Position = position,
-            Health = health,
-            MaxHealth = health,
+            Health = maxHealth,
+            MaxHealth = maxHealth,
             Profession = UnitDefinitions.All.TryGetValue(kind, out var unitDefinition)
                 ? unitDefinition.Profession
                 : Profession.None,
@@ -70,7 +77,10 @@ public sealed class GameSimulation
         if (_players.TryGetValue(owner, out var player) && entity.Profession != Profession.None)
             player.ChangePopulation(entity.Profession, 1);
         if (BuildingDefinitions.All.ContainsKey(kind))
+        {
+            RecalculateBlockedSpace();
             RecalculateTerritory();
+        }
         return entity;
     }
 
@@ -83,6 +93,23 @@ public sealed class GameSimulation
                      .OrderBy(job => job.Id).ToList())
             HandleTransportEntityRemoval(job, entity);
         _entities.Remove(id);
+        foreach (var attacker in _entities.Values.Where(entity => entity.AttackTargetId == id))
+        {
+            attacker.AttackTargetId = null;
+            attacker.SetPath([]);
+            attacker.PathRequestVersion++;
+            if (attacker.IsAttackMoving && attacker.AttackMoveDestination is { } destination)
+            {
+                attacker.MoveTarget = destination;
+                attacker.CurrentTask = "Attack moving";
+                RequestPath(attacker);
+            }
+            else
+            {
+                attacker.MoveTarget = null;
+                attacker.CurrentTask = "Idle";
+            }
+        }
         if (entity.AssignedWorkerId is int assignedId && _entities.TryGetValue(assignedId, out var assignedEntity))
         {
             if (entity.Profession != Profession.None)
@@ -114,6 +141,8 @@ public sealed class GameSimulation
         {
             owner.ChangePopulation(entity.Profession, -1);
         }
+        if (BuildingDefinitions.All.ContainsKey(entity.Kind) || entity.Kind == EntityKind.ConstructionSite)
+            RecalculateBlockedSpace();
         RecalculateTerritory();
         return true;
     }
@@ -166,7 +195,10 @@ public sealed class GameSimulation
                 return false;
             if (job.State == TransportJobState.MovingToSource &&
                 job.CarrierEntityId is int carrierId && _entities.TryGetValue(carrierId, out var carrier))
+            {
                 carrier.MoveTarget = replacement.Position;
+                RequestPath(carrier);
+            }
             return true;
     }
 
@@ -188,8 +220,18 @@ public sealed class GameSimulation
     public void SetBlocked(int x, int y, bool blocked)
     {
         if (x >= 0 && y >= 0 && x < Width && y < Height)
-            _blocked[x, y] = blocked;
+        {
+            if (_terrainBlocked[x, y] == blocked) return;
+            _terrainBlocked[x, y] = blocked;
+            RecalculateBlockedSpace();
+        }
     }
+
+    public bool IsDestinationReachable(Vec2 origin, Vec2 destination) =>
+        GridNavigation.TryFindPath(Width, Height, IsBlocked, origin, destination, out _);
+
+    public IReadOnlyList<Vec2> GetReachableDestinations(Vec2 origin) =>
+        GridNavigation.GetReachableCells(Width, Height, IsBlocked, origin);
 
     public void SetTerritory(int x, int y, int playerId)
     {
@@ -278,11 +320,7 @@ public sealed class GameSimulation
         foreach (var cost in definition.ConstructionCosts)
             site.ConstructionRemaining[cost.Key] = cost.Value;
         site.CurrentTask = $"Constructing {definition.DisplayName}";
-        var left = (int)Math.Floor(command.Position.X);
-        var top = (int)Math.Floor(command.Position.Y);
-        for (var y = top; y < top + definition.FootprintHeight; y++)
-            for (var x = left; x < left + definition.FootprintWidth; x++)
-                SetBlocked(x, y, true);
+        RecalculateBlockedSpace();
         ScheduleConstructionDeliveries(site);
         return true;
     }
@@ -301,19 +339,30 @@ public sealed class GameSimulation
 
     private void RecalculateBlockedSpace()
     {
+        var changed = false;
         for (var y = 0; y < Height; y++)
             for (var x = 0; x < Width; x++)
-                _blocked[x, y] = false;
+            {
+                changed |= _blocked[x, y] != _terrainBlocked[x, y];
+                _blocked[x, y] = _terrainBlocked[x, y];
+            }
         foreach (var entity in _entities.Values)
         {
-            if (IsNaturalResource(entity.Kind)) continue;
-            if (BuildingDefinitions.All.TryGetValue(entity.Kind, out var def))
+            var buildingKind = entity.Kind == EntityKind.ConstructionSite
+                ? entity.ConstructionKind
+                : entity.Kind;
+            if (buildingKind is { } kind && BuildingDefinitions.All.TryGetValue(kind, out var def))
             {
                 for (var y = (int)entity.Position.Y; y < (int)entity.Position.Y + def.FootprintHeight; y++)
                     for (var x = (int)entity.Position.X; x < (int)entity.Position.X + def.FootprintWidth; x++)
-                        if (x >= 0 && y >= 0 && x < Width && y < Height) _blocked[x, y] = true;
+                        if (x >= 0 && y >= 0 && x < Width && y < Height)
+                        {
+                            changed |= !_blocked[x, y];
+                            _blocked[x, y] = true;
+                        }
             }
         }
+        if (changed) NavigationChanged();
     }
 
     private bool Demolish(DemolishBuildingCommand command)
@@ -331,11 +380,16 @@ public sealed class GameSimulation
     {
         if (!IsValidUnitSelection(command.PlayerId, command.UnitIds, militaryOnly: false) ||
             !IsFinite(command.Destination) || !IsInsideMap(command.Destination)) return false;
-        foreach (var entity in command.UnitIds.Select(id => _entities[id]))
+        if (command.UnitIds.Any(id =>
+                !IsDestinationReachable(_entities[id].Position, command.Destination))) return false;
+        foreach (var entity in command.UnitIds.Order().Select(id => _entities[id]))
         {
             entity.MoveTarget = command.Destination;
             entity.AttackTargetId = null;
+            entity.IsAttackMoving = false;
+            entity.AttackMoveDestination = null;
             entity.CurrentTask = "Moving";
+            RequestPath(entity);
         }
         return true;
     }
@@ -346,10 +400,14 @@ public sealed class GameSimulation
             target.OwnerPlayerId == command.PlayerId || AreAllied(command.PlayerId, target.OwnerPlayerId) ||
             IsNaturalResource(target.Kind) || target.Kind == EntityKind.ConstructionSite ||
             !IsValidUnitSelection(command.PlayerId, command.UnitIds, militaryOnly: true)) return false;
-        foreach (var unit in command.UnitIds.Select(id => _entities[id]))
+        foreach (var unit in command.UnitIds.Order().Select(id => _entities[id]))
         {
             unit.AttackTargetId = target.Id;
-            unit.MoveTarget = target.Position;
+            unit.IsAttackMoving = false;
+            unit.AttackMoveDestination = null;
+            unit.MoveTarget = null;
+            unit.SetPath([]);
+            unit.PathRequestVersion++;
             unit.CurrentTask = "Attacking";
         }
         return true;
@@ -359,11 +417,16 @@ public sealed class GameSimulation
     {
         if (!IsValidUnitSelection(command.PlayerId, command.UnitIds, militaryOnly: true) ||
             !IsFinite(command.Destination) || !IsInsideMap(command.Destination)) return false;
-        foreach (var unit in command.UnitIds.Select(id => _entities[id]))
+        if (command.UnitIds.Any(id =>
+                !IsDestinationReachable(_entities[id].Position, command.Destination))) return false;
+        foreach (var unit in command.UnitIds.Order().Select(id => _entities[id]))
         {
             unit.MoveTarget = command.Destination;
             unit.AttackTargetId = null;
+            unit.IsAttackMoving = true;
+            unit.AttackMoveDestination = command.Destination;
             unit.CurrentTask = "Attack moving";
+            RequestPath(unit);
         }
         return true;
     }
@@ -371,10 +434,14 @@ public sealed class GameSimulation
     private bool StopUnits(StopUnitsCommand command)
     {
         if (!IsValidUnitSelection(command.PlayerId, command.UnitIds, militaryOnly: false)) return false;
-        foreach (var unit in command.UnitIds.Select(id => _entities[id]))
+        foreach (var unit in command.UnitIds.Order().Select(id => _entities[id]))
         {
             unit.MoveTarget = null;
             unit.AttackTargetId = null;
+            unit.IsAttackMoving = false;
+            unit.AttackMoveDestination = null;
+            unit.SetPath([]);
+            unit.PathRequestVersion++;
             unit.CurrentTask = "Idle";
         }
         return true;
@@ -392,11 +459,12 @@ public sealed class GameSimulation
             e.AssignedWorkerId == null);
         var inventory = barracks.Inventory;
         foreach (var cost in definition.RecruitmentCosts)
-            if (inventory.Get(cost.Key) < cost.Value) return false;
+            if (inventory.GetAvailable(cost.Key) < cost.Value) return false;
         if (freeSettler == null) return false;
         foreach (var cost in definition.RecruitmentCosts)
             inventory.TryRemove(cost.Key, cost.Value);
-        var unit = AddEntity(command.UnitKind, command.PlayerId, barracks.Position, definition.Health);
+        var unit = AddEntity(command.UnitKind, command.PlayerId,
+            FindUnitSpawnPosition(barracks), definition.Health);
         unit.CurrentTask = "Idle";
         RemoveEntity(freeSettler.Id);
         return true;
@@ -524,6 +592,7 @@ public sealed class GameSimulation
     {
         if (State != MatchState.Running) return;
         Tick++;
+        ProcessPathRequests();
         UpdateMovement();
         UpdateConstruction();
         UpdateProduction();
@@ -534,50 +603,167 @@ public sealed class GameSimulation
 
     private void UpdateMovement()
     {
-        foreach (var entity in _entities.Values)
+        foreach (var entity in _entities.Values.Where(entity => entity.MoveTarget is not null)
+                     .OrderBy(entity => entity.Id).ToArray())
         {
             if (entity.MoveTarget is not { } target) continue;
-            var delta = target - entity.Position;
-            var distanceSquared = delta.LengthSquaredTo(Vec2.Zero);
-            if (distanceSquared <= 0.25)
+            if (entity.PathIndex >= entity.Path.Count)
             {
-                entity.Position = target;
-                entity.MoveTarget = null;
+                if (!entity.PathRequestPending || entity.PathRequestedDestination != target) RequestPath(entity);
                 continue;
             }
+            var waypoint = entity.Path[entity.PathIndex];
+            var delta = waypoint - entity.Position;
+            var distance = Math.Sqrt(delta.LengthSquaredTo(Vec2.Zero));
             var speed = UnitDefinitions.All.TryGetValue(entity.Kind, out var unitDefinition)
                 ? unitDefinition.MovementSpeed
                 : 2.0;
-            var direction = delta.Normalized();
-            var next = entity.Position + direction * (speed * FixedDeltaSeconds);
-            if (IsWalkable(next))
-                entity.Position = next;
-            else
-                entity.MoveTarget = FindNearbyWalkable(target);
-        }
-    }
-
-    private Vec2 FindNearbyWalkable(Vec2 destination)
-    {
-        for (var radius = 1; radius <= 4; radius++)
-        {
-            for (var dy = -radius; dy <= radius; dy++)
+            var step = speed * FixedDeltaSeconds;
+            if (distance <= step)
             {
-                for (var dx = -radius; dx <= radius; dx++)
+                if (HasUnitCollision(entity, waypoint))
                 {
-                    var candidate = new Vec2(destination.X + dx, destination.Y + dy);
-                    if (IsWalkable(candidate)) return candidate;
+                    if (entity.PathIndex != entity.Path.Count - 1) continue;
+                    var alternatives = new[]
+                    {
+                        waypoint + new Vec2(0, -0.45), waypoint + new Vec2(-0.45, 0),
+                        waypoint + new Vec2(0.45, 0), waypoint + new Vec2(0, 0.45),
+                    };
+                    var safePosition = alternatives.Where(candidate =>
+                            IsWalkable(entity, candidate) && !HasUnitCollision(entity, candidate))
+                        .Select(candidate => (Vec2?)candidate).FirstOrDefault();
+                    if (safePosition is null) continue;
+                    entity.Position = safePosition.Value;
+                    entity.MoveTarget = null;
+                    entity.SetPath([]);
+                    if (entity.AttackTargetId is null)
+                        entity.CurrentTask = entity.IsAttackMoving ? "Attack moving" : "Idle";
+                    continue;
+                }
+                entity.Position = waypoint;
+                entity.PathIndex++;
+                if (entity.PathIndex >= entity.Path.Count)
+                {
+                    entity.MoveTarget = null;
+                    if (entity.AttackTargetId is null)
+                        entity.CurrentTask = entity.IsAttackMoving ? "Attack moving" : "Idle";
+                }
+                continue;
+            }
+            var direction = delta.Normalized();
+            var next = entity.Position + direction * step;
+            if (!IsWalkable(entity, next) && !CanEnterBlockedDestination(entity, next) ||
+                HasUnitCollision(entity, next))
+            {
+                var perpendicular = new Vec2(-direction.Y, direction.X) * 0.45;
+                var alternate = entity.Position + direction * step + perpendicular;
+                if ((!IsWalkable(entity, alternate) && !CanEnterBlockedDestination(entity, alternate)) ||
+                    HasUnitCollision(entity, alternate))
+                {
+                    alternate = entity.Position + direction * step - perpendicular;
+                    if ((!IsWalkable(entity, alternate) && !CanEnterBlockedDestination(entity, alternate)) ||
+                        HasUnitCollision(entity, alternate)) continue;
+                }
+                next = alternate;
+                if (entity.PathIndex == entity.Path.Count - 1 &&
+                    next.LengthSquaredTo(target) <= 0.25)
+                {
+                    entity.Position = next;
+                    entity.MoveTarget = null;
+                    entity.SetPath([]);
+                    if (entity.AttackTargetId is null)
+                        entity.CurrentTask = entity.IsAttackMoving ? "Attack moving" : "Idle";
+                    continue;
                 }
             }
+            entity.Position = next;
         }
-        return destination;
     }
 
-    private bool IsWalkable(Vec2 position)
+    private bool HasUnitCollision(Entity moving, Vec2 candidate) =>
+        _entities.Values.Where(entity => entity.Id != moving.Id &&
+                UnitDefinitions.All.ContainsKey(entity.Kind))
+            .Any(entity =>
+            {
+                var minimumDistance = moving.Kind == EntityKind.Carrier || entity.Kind == EntityKind.Carrier
+                    ? 0.18
+                    : 0.4;
+                return entity.Position.LengthSquaredTo(candidate) < minimumDistance * minimumDistance;
+            });
+
+    private Vec2 FindUnitSpawnPosition(Entity building)
+    {
+        if (!BuildingDefinitions.All.TryGetValue(building.Kind, out var definition))
+            return building.Position;
+        var left = (int)Math.Floor(building.Position.X);
+        var top = (int)Math.Floor(building.Position.Y);
+        var candidates = new List<Vec2>();
+        for (var y = Math.Max(0, top - 1); y <= Math.Min(Height - 1, top + definition.FootprintHeight); y++)
+        for (var x = Math.Max(0, left - 1); x <= Math.Min(Width - 1, left + definition.FootprintWidth); x++)
+        {
+            var position = new Vec2(x + 0.5, y + 0.5);
+            if (IsWalkable(building, position)) candidates.Add(position);
+        }
+        var center = new Vec2(left + definition.FootprintWidth * 0.5,
+            top + definition.FootprintHeight * 0.5);
+        return candidates.OrderBy(position => position.LengthSquaredTo(center))
+            .ThenBy(position => position.Y).ThenBy(position => position.X)
+            .FirstOrDefault(building.Position);
+    }
+
+    private bool IsWalkable(Entity entity, Vec2 position)
     {
         var x = (int)Math.Floor(position.X);
         var y = (int)Math.Floor(position.Y);
-        return x >= 0 && y >= 0 && x < Width && y < Height && !_blocked[x, y];
+        return x >= 0 && y >= 0 && x < Width && y < Height && !IsBlockedFor(entity, x, y);
+    }
+
+    private bool CanEnterBlockedDestination(Entity entity, Vec2 position)
+    {
+        var x = (int)Math.Floor(position.X);
+        var y = (int)Math.Floor(position.Y);
+        return entity.Kind == EntityKind.Carrier && entity.MoveTarget is { } destination &&
+               x >= 0 && y >= 0 && x < Width && y < Height && !_terrainBlocked[x, y] &&
+               position.LengthSquaredTo(destination) <= 0.3 * 0.3;
+    }
+
+    private bool IsBlockedFor(Entity entity, int x, int y) =>
+        entity.Kind == EntityKind.Carrier ? _terrainBlocked[x, y] : _blocked[x, y];
+
+    private void RequestPath(Entity entity)
+    {
+        entity.SetPath([]);
+        entity.PathRequestVersion++;
+        entity.PathRequestPending = true;
+        entity.PathRequestedDestination = entity.MoveTarget;
+        _pathRequests.Enqueue((entity.Id, entity.PathRequestVersion));
+    }
+
+    private void ProcessPathRequests()
+    {
+        var processed = 0;
+        while (_pathRequests.Count > 0 && processed < PathRecalculationBudgetPerTick)
+        {
+            var request = _pathRequests.Dequeue();
+            if (!_entities.TryGetValue(request.EntityId, out var entity) ||
+                entity.PathRequestVersion != request.Version || entity.MoveTarget is not { } destination)
+                continue;
+            entity.PathRequestPending = false;
+            processed++;
+            if (GridNavigation.TryFindPath(Width, Height, (x, y) => IsBlockedFor(entity, x, y),
+                    entity.Position, destination, out var path,
+                    allowBlockedDestination: entity.Kind == EntityKind.Carrier))
+                entity.SetPath(path);
+            else
+                entity.MoveTarget = null;
+        }
+    }
+
+    private void NavigationChanged()
+    {
+        foreach (var entity in _entities.Values.Where(entity => entity.MoveTarget is not null)
+                     .OrderBy(entity => entity.Id))
+            RequestPath(entity);
     }
 
     private void UpdateConstruction()
@@ -677,25 +863,80 @@ public sealed class GameSimulation
     private void UpdateCombat()
     {
         foreach (var attacker in _entities.Values.Where(e =>
-            UnitDefinitions.All.TryGetValue(e.Kind, out var definition) && definition.AttackDamage > 0).ToList())
+                     UnitDefinitions.All.TryGetValue(e.Kind, out var definition) && definition.AttackDamage > 0)
+                     .OrderBy(e => e.Id).ToList())
         {
             var definition = UnitDefinitions.All[attacker.Kind];
             if (attacker.AttackCooldown > 0)
-                attacker.AttackCooldown -= FixedDeltaSeconds;
+                attacker.AttackCooldown = Math.Max(0, attacker.AttackCooldown - FixedDeltaSeconds);
+            if (attacker.AttackTargetId is null && attacker.IsAttackMoving)
+            {
+                var automaticTarget = _entities.Values.Where(candidate =>
+                        candidate.OwnerPlayerId != attacker.OwnerPlayerId &&
+                        !AreAllied(attacker.OwnerPlayerId, candidate.OwnerPlayerId) &&
+                        UnitDefinitions.All.TryGetValue(candidate.Kind, out var candidateDefinition) &&
+                        candidateDefinition.AttackDamage > 0 &&
+                        attacker.Position.LengthSquaredTo(candidate.Position) <=
+                        definition.AttackRange * definition.AttackRange)
+                    .OrderBy(candidate => attacker.Position.LengthSquaredTo(candidate.Position))
+                    .ThenBy(candidate => candidate.Id).FirstOrDefault();
+                if (automaticTarget is not null)
+                {
+                    attacker.AttackTargetId = automaticTarget.Id;
+                    attacker.MoveTarget = null;
+                    attacker.SetPath([]);
+                    attacker.PathRequestVersion++;
+                    attacker.CurrentTask = "Attacking";
+                }
+            }
             if (attacker.AttackTargetId is not int targetId ||
                 !_entities.TryGetValue(targetId, out var target)) continue;
+            if (target.OwnerPlayerId == attacker.OwnerPlayerId || AreAllied(attacker.OwnerPlayerId, target.OwnerPlayerId))
+            {
+                attacker.AttackTargetId = null;
+                if (attacker.IsAttackMoving && attacker.AttackMoveDestination is { } destination)
+                {
+                    attacker.MoveTarget = destination;
+                    RequestPath(attacker);
+                    attacker.CurrentTask = "Attack moving";
+                }
+                else
+                {
+                    attacker.MoveTarget = null;
+                    attacker.CurrentTask = "Idle";
+                }
+                continue;
+            }
             var range = definition.AttackRange;
             if (attacker.Position.LengthSquaredTo(target.Position) > range * range)
             {
-                attacker.MoveTarget = target.Position;
+                if (attacker.MoveTarget is null &&
+                    FindAttackApproach(attacker, target, range) is { } approach)
+                {
+                    attacker.MoveTarget = approach;
+                    RequestPath(attacker);
+                }
                 continue;
             }
             attacker.MoveTarget = null;
-            if (attacker.AttackCooldown > 0) continue;
+            attacker.SetPath([]);
+            if (attacker.AttackCooldown > 0.0000001) continue;
             target.Health -= definition.AttackDamage;
             attacker.AttackCooldown = definition.AttackCooldownSeconds;
             if (target.Health <= 0) RemoveEntity(target.Id);
         }
+    }
+
+    private Vec2? FindAttackApproach(Entity attacker, Entity target, double range)
+    {
+        var candidates = GetReachableDestinations(attacker.Position)
+            .Where(position => position.LengthSquaredTo(target.Position) <= range * range)
+            .OrderBy(position => position.LengthSquaredTo(attacker.Position))
+            .ThenBy(position => position.Y).ThenBy(position => position.X);
+        foreach (var candidate in candidates)
+            if (GridNavigation.TryFindPath(Width, Height, IsBlocked, attacker.Position, candidate, out _))
+                return candidate;
+        return null;
     }
 
     private void UpdateTransport()
@@ -733,6 +974,7 @@ public sealed class GameSimulation
                 }
                 job.State = TransportJobState.MovingToSource;
                 carrier.MoveTarget = source.Position;
+                RequestPath(carrier);
             }
             if (job.CarrierEntityId is not int assignedCarrierId ||
                 !_entities.TryGetValue(assignedCarrierId, out var assignedCarrier))
@@ -754,6 +996,7 @@ public sealed class GameSimulation
                 assignedCarrier.Inventory.Add(job.ResourceType, job.Amount);
                 job.State = TransportJobState.MovingToDestination;
                 assignedCarrier.MoveTarget = destination.Position;
+                RequestPath(assignedCarrier);
             }
             if (job.State == TransportJobState.MovingToDestination &&
                 assignedCarrier.Position.LengthSquaredTo(destination.Position) <= 0.25)
@@ -850,7 +1093,10 @@ public sealed class GameSimulation
         job.SourceEntityId = source.Id;
         if (job.State == TransportJobState.MovingToSource &&
             job.CarrierEntityId is int carrierId && _entities.TryGetValue(carrierId, out var carrier))
+        {
             carrier.MoveTarget = source.Position;
+            RequestPath(carrier);
+        }
         return true;
     }
 
@@ -868,7 +1114,10 @@ public sealed class GameSimulation
         job.DestinationEntityId = destination.Id;
         if (job.State == TransportJobState.MovingToDestination &&
             job.CarrierEntityId is int carrierId && _entities.TryGetValue(carrierId, out var carrier))
+        {
             carrier.MoveTarget = destination.Position;
+            RequestPath(carrier);
+        }
         return true;
     }
 

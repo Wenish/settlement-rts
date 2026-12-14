@@ -94,6 +94,27 @@ public class SimulationTests
     }
 
     [Fact]
+    public void ArcherRecruitmentUsesDefinitionCostHealthAndPopulation()
+    {
+        var simulation = CreateMatch();
+        var barracks = simulation.AddEntity(EntityKind.Barracks, 1, new Vec2(8, 8));
+        var settler = simulation.AddEntity(EntityKind.Settler, 1, new Vec2(7, 8));
+        Assert.False(simulation.SubmitCommand(new RecruitUnitCommand(1, barracks.Id, EntityKind.Archer)));
+        Assert.Contains(settler.Id, simulation.Entities.Keys);
+        barracks.Inventory.Add(ResourceType.Bows, 1);
+
+        Assert.True(simulation.SubmitCommand(new RecruitUnitCommand(1, barracks.Id, EntityKind.Archer)));
+
+        var archer = Assert.Single(simulation.Entities.Values, entity => entity.Kind == EntityKind.Archer);
+        Assert.Equal(UnitDefinitions.All[EntityKind.Archer].Health, archer.MaxHealth);
+        Assert.Equal(0, barracks.Inventory.Get(ResourceType.Bows));
+        Assert.Equal(1, simulation.Players[1].ProfessionPopulation[Profession.Soldier]);
+        Assert.Equal(0, simulation.Players[1].FreePopulationCount);
+        Assert.False(simulation.IsBlocked((int)archer.Position.X, (int)archer.Position.Y));
+        Assert.True(simulation.SubmitCommand(new MoveUnitsCommand(1, [archer.Id], new Vec2(14, 8))));
+    }
+
+    [Fact]
     public void BuildingManagementCommandsValidateAndApplyState()
     {
         var simulation = CreateMatch();
@@ -381,6 +402,73 @@ public class SimulationTests
     }
 
     [Fact]
+    public void NavigationFindsReachableRoutesAndRejectsDisconnectedDestinations()
+    {
+        var simulation = CreateMatch();
+        for (var y = 0; y < simulation.Height; y++)
+            simulation.SetBlocked(6, y, true);
+        var unit = simulation.AddEntity(EntityKind.Swordsman, 1, new Vec2(2, 2));
+        var destination = new Vec2(10, 2);
+
+        Assert.False(simulation.IsDestinationReachable(unit.Position, destination));
+        Assert.DoesNotContain(new Vec2(10.5, 2.5), simulation.GetReachableDestinations(unit.Position));
+        Assert.False(simulation.SubmitCommand(new MoveUnitsCommand(1, [unit.Id], destination)));
+        Assert.Null(unit.MoveTarget);
+    }
+
+    [Fact]
+    public void GridPathfindingPassesThroughNarrowPassageAndRecalculatesAfterObstacleChange()
+    {
+        var simulation = CreateMatch();
+        for (var y = 0; y < simulation.Height; y++)
+            if (y != 6) simulation.SetBlocked(6, y, true);
+        var unit = simulation.AddEntity(EntityKind.Swordsman, 1, new Vec2(2, 6));
+        var destination = new Vec2(10, 6);
+
+        Assert.True(simulation.IsDestinationReachable(unit.Position, destination));
+        Assert.True(simulation.SubmitCommand(new MoveUnitsCommand(1, [unit.Id], destination)));
+        for (var i = 0; i < 10; i++) simulation.AdvanceTick();
+        simulation.SetBlocked(4, 6, true);
+        for (var i = 0; i < 180; i++) simulation.AdvanceTick();
+
+        Assert.True(unit.Position.X > 9.5, $"Expected passage crossing, position={unit.Position}");
+        Assert.Null(unit.MoveTarget);
+    }
+
+    [Fact]
+    public void PathRecalculationsAreBudgetedPerTick()
+    {
+        var simulation = CreateMatch();
+        var units = Enumerable.Range(0, 9)
+            .Select(index => simulation.AddEntity(EntityKind.Swordsman, 1, new Vec2(1 + index, 1)))
+            .ToArray();
+        Assert.True(simulation.SubmitCommand(new MoveUnitsCommand(1, units.Reverse().Select(unit => unit.Id).ToArray(),
+            new Vec2(20, 20))));
+
+        simulation.AdvanceTick();
+        Assert.Equal(8, units.Count(unit => unit.Path.Count > 0));
+        Assert.Empty(units[8].Path);
+        simulation.AdvanceTick();
+        Assert.NotEmpty(units[8].Path);
+    }
+
+    [Fact]
+    public void LocalAvoidancePreventsUnitsFromOverlappingAtSharedDestination()
+    {
+        var simulation = CreateMatch();
+        var first = simulation.AddEntity(EntityKind.Swordsman, 1, new Vec2(4, 5));
+        var second = simulation.AddEntity(EntityKind.Archer, 1, new Vec2(6, 5));
+        var destination = new Vec2(5, 5);
+        Assert.True(simulation.SubmitCommand(new MoveUnitsCommand(1, [second.Id, first.Id], destination)));
+
+        for (var i = 0; i < 80; i++) simulation.AdvanceTick();
+
+        Assert.True(first.Position.LengthSquaredTo(second.Position) >= 0.4 * 0.4);
+        Assert.True(first.Position.LengthSquaredTo(destination) < 0.25);
+        Assert.True(second.Position.LengthSquaredTo(destination) < 0.25);
+    }
+
+    [Fact]
     public void MovementCommandMovesUnitTowardDestination()
     {
         var simulation = CreateMatch();
@@ -400,6 +488,68 @@ public class SimulationTests
         Assert.True(simulation.SubmitCommand(new AttackTargetCommand(1, [attacker.Id], target.Id)));
         for (var i = 0; i < 100; i++) simulation.AdvanceTick();
         Assert.DoesNotContain(target.Id, simulation.Entities.Keys);
+    }
+
+    [Fact]
+    public void CombatUsesDefinitionCooldownAndRemovesDeathsAndTheirAttackOrders()
+    {
+        var simulation = CreateMatch();
+        var attacker = simulation.AddEntity(EntityKind.Swordsman, 1, new Vec2(5, 5));
+        var target = simulation.AddEntity(EntityKind.Swordsman, 2, new Vec2(6, 5), 200);
+        Assert.True(simulation.SubmitCommand(new AttackTargetCommand(1, [attacker.Id], target.Id)));
+
+        simulation.AdvanceTick();
+        Assert.Equal(178, target.Health);
+        for (var i = 0; i < 17; i++) simulation.AdvanceTick();
+        Assert.Equal(178, target.Health);
+        simulation.AdvanceTick();
+        Assert.Equal(156, target.Health);
+
+        target.Health = 22;
+        for (var i = 0; i < 18; i++) simulation.AdvanceTick();
+        Assert.DoesNotContain(target.Id, simulation.Entities.Keys);
+        Assert.Null(attacker.AttackTargetId);
+        Assert.Equal("Idle", attacker.CurrentTask);
+        Assert.Equal(0, simulation.Players[2].ProfessionPopulation[Profession.Soldier]);
+    }
+
+    [Fact]
+    public void AttacksDamageBuildingsAndMovementCommandsInterruptExplicitAttacks()
+    {
+        var simulation = CreateMatch();
+        var attacker = simulation.AddEntity(EntityKind.Swordsman, 1, new Vec2(4, 5));
+        var building = simulation.AddEntity(EntityKind.Residence, 2, new Vec2(5, 5));
+        Assert.Equal(BuildingDefinitions.All[EntityKind.Residence].Health, building.MaxHealth);
+        Assert.True(simulation.SubmitCommand(new AttackTargetCommand(1, [attacker.Id], building.Id)));
+        simulation.AdvanceTick();
+        Assert.Equal(building.MaxHealth - UnitDefinitions.All[EntityKind.Swordsman].AttackDamage,
+            building.Health);
+
+        Assert.True(simulation.SubmitCommand(new MoveUnitsCommand(1, [attacker.Id], new Vec2(10, 5))));
+        Assert.Null(attacker.AttackTargetId);
+        Assert.False(attacker.IsAttackMoving);
+        Assert.Equal("Moving", attacker.CurrentTask);
+    }
+
+    [Fact]
+    public void AttackMoveAcquiresNearestEnemyDeterministicallyAndCanBeInterrupted()
+    {
+        var simulation = CreateMatch();
+        var attacker = simulation.AddEntity(EntityKind.Swordsman, 1, new Vec2(5, 5));
+        var farther = simulation.AddEntity(EntityKind.Swordsman, 2, new Vec2(6, 5), 200);
+        var nearer = simulation.AddEntity(EntityKind.Archer, 2, new Vec2(5.5, 5), 200);
+        Assert.True(simulation.SubmitCommand(new AttackMoveCommand(1, [attacker.Id], new Vec2(15, 5))));
+
+        simulation.AdvanceTick();
+        Assert.Equal(nearer.Id, attacker.AttackTargetId);
+        Assert.True(attacker.IsAttackMoving);
+        Assert.Equal(200 - UnitDefinitions.All[EntityKind.Swordsman].AttackDamage, nearer.Health);
+        Assert.Equal(200, farther.Health);
+
+        Assert.True(simulation.SubmitCommand(new MoveUnitsCommand(1, [attacker.Id], new Vec2(12, 5))));
+        Assert.Null(attacker.AttackTargetId);
+        Assert.False(attacker.IsAttackMoving);
+        Assert.Equal(new Vec2(12, 5), attacker.MoveTarget);
     }
 
     [Fact]

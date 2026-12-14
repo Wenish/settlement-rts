@@ -2,7 +2,7 @@
 
 Status: active
 Created: 2026-12-14 · Updated: 2026-12-14
-Next step: Implement WP-3 navigation and military systems.
+Next step: Implement WP-4 Medium AI and match lifecycle.
 
 ## Goal
 
@@ -84,13 +84,20 @@ Result:
 - Verification: `dotnet test SettlementRTS.slnx --nologo -v q` — passed, 26 tests.
 - Leftovers: WP-1 `UnitDefinitions.cs` remains untracked; untouched by WP-2.
 
-### WP-3 Navigation and military systems [ ]
+### WP-3 Navigation and military systems [x]
 Depends on: WP-1
 Agent: task-worker
 Files: `src/SettlementRTS.Simulation/**`, `tests/SettlementRTS.Tests/**`
 Do: Implement grid navigation A*, movement scheduling, collision avoidance, swordsman/archer recruitment and combat timing.
 Check: movement, narrow-passage, combat, death, and cooldown tests.
 Result:
+- Added deterministic grid A*, smoothed paths, reachable-cell queries, dynamic obstacle invalidation, and an eight-request-per-tick path budget.
+- Added local unit collision avoidance, swordsman/archer recruitment placement, attack-move target acquisition, cooldowns, unit death cleanup, and definition-based building health/damage.
+- Movement, attack, and stop orders now replace conflicting states; attack target selection is stable and explicit attacks remain targeted.
+- Tests cover unreachable/happy paths, obstacle changes, narrow passage, shared-destination collision, path budget, recruitment, cooldown/death, building damage, and attack interruptions.
+- Files: `src/SettlementRTS.Simulation/{GameSimulation,GridNavigation,SimulationTypes}.cs`; `tests/SettlementRTS.Tests/SimulationTests.cs`.
+- Verification: `dotnet test SettlementRTS.slnx --nologo` — passed, 34 tests.
+- Leftovers: none for WP-3.
 
 ### WP-4 Medium AI and match lifecycle [ ]
 Depends on: WP-2, WP-3
