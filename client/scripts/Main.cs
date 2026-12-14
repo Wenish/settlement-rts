@@ -173,8 +173,8 @@ public partial class Main : Node
             Position = new Vector3(_simulation.Width / 2f, 42, _simulation.Height / 2f + CameraBackOffset),
             Current = true,
         };
-        _camera.LookAt(new Vector3(_simulation.Width / 2f, 0, _simulation.Height / 2f), Vector3.Up);
         _world.AddChild(_camera);
+        _camera.LookAt(new Vector3(_simulation.Width / 2f, 0, _simulation.Height / 2f), Vector3.Up);
         _world.AddChild(new DirectionalLight3D
         {
             RotationDegrees = new Vector3(-48, -30, 0),

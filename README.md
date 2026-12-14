@@ -31,6 +31,15 @@ The bundled macOS editor can be opened directly with:
 tools/godot/Godot_mono.app/Contents/MacOS/Godot --path . --editor
 ```
 
+For a direct command-line launch, build the root project first. Godot loads its
+`SettlementRTS` assembly; building `client/SettlementRTS.Client.csproj` alone does
+not update that assembly.
+
+```bash
+dotnet build SettlementRTS.csproj --nologo
+tools/godot/Godot_mono.app/Contents/MacOS/Godot --path . --windowed
+```
+
 See [Getting Started](docs/GettingStarted.md) for scenario limits and CLI commands.
 
 ## Build and verify
