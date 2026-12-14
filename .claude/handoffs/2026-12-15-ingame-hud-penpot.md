@@ -2,7 +2,7 @@
 
 Status: active
 Created: 2026-12-15 · Updated: 2026-12-15
-Next step: Get user feedback on the 16 HUD boards; open: ability list, final building list per category.
+Next step: Check/finish board "H17 Build Menu Categories" (creation timed out when the Penpot tab was suspended), then export and verify it.
 
 ## Goal
 
@@ -52,8 +52,11 @@ Result: H13 Military, H14 Pause Menu, H15 Team Chat (with map ping), H16 Match R
 
 ## Decisions
 
-- 2026-12-15: HUD layout: resource bar top, minimap bottom-left, context panel bottom-center (build menu when nothing is selected, otherwise selection info), settlers panel bottom-right, notifications top-right. Big tools open as tabbed windows (Economy, Military). Proposal, not yet confirmed by user.
+- 2026-12-15: User delegated all open UI decisions to Claude ("what is most fun and makes players want another round"). Recorded as DD-004 (HUD layout, build categories, Fraunces final), DD-005 (five priest prayers), DD-006 (Play quick start, Play Again, awards, one-click fixes).
+- 2026-12-15: Penpot updated: H06 shows the five prayers, H16 has Play Again, awards and personal-best stars, font options board removed.
 
 ## Open questions
+
+- Godot client (`client/scripts/Main.cs`) does not follow DD-004 yet; implementing the HUD is a separate task.
 
 - Exact ability list (GDD §10.3 open): mock uses placeholder priest abilities.
