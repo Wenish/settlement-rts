@@ -1733,6 +1733,11 @@ Originalassets anderer Spiele werden nicht verwendet.
 
 # 17. User Interface
 
+Die UI wirkt handgemacht und passt zur niedlichen römischen Welt
+(Pergament, Titelbänder, Wappenschilde), mit möglichst wenig Text
+und ohne typische KI-Designmuster (DD-003). Entwürfe der Menüs
+liegen in der Penpot-Datei `settlement-rts`.
+
 ## 17.1 Main Menu
 
 Vorgesehene Menüpunkte:

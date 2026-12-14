@@ -21,6 +21,14 @@ oder in die zuständige Detail-Spezifikation übernommen.
 
 ## Entscheidungen
 
+### DD-003 – Stil der Menü-Oberfläche
+- Datum: 2026-12-15
+- Status: Gültig
+- Entscheidung: Die UI wirkt handgemacht und passt zur niedlichen römischen Welt: Pergament-Panels mit Rahmen, Titelbänder, Wappenschilde in Spielerfarbe. Titel-Schrift soll erwachsen und trotzdem charmant sein (aktuell Fraunces, Fliesstext Nunito); Cinzel wird nicht verwendet. Keine typischen KI-Designmuster (farbige Randstreifen an Karten, Akzent-Rahmen, gesperrte Grossbuchstaben-Labels) und keine KI-typischen Zeichen in Texten (Gedankenstriche, Mittelpunkte, Auslassungspunkte, Pfeile, Emojis). So wenig Text wie möglich.
+- Begründung: Die Oberfläche soll aussehen, als wäre sie von einem Menschen mit Liebe gemacht.
+- Betrifft: GDD §17
+- Ersetzt: Keine
+
 ### DD-002 – Niedliche, gut lesbare 3D-Prototypwelt
 - Datum: 2026-12-14
 - Status: Gültig
