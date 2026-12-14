@@ -1,8 +1,8 @@
 # Complete Initial Vertical Slice
 
-Status: active
+Status: done
 Created: 2026-12-14 · Updated: 2026-12-14
-Next step: Implement WP-9 documentation cleanup, platform/export verification, and release checks.
+Next step: Complete; awaiting orchestrator commit.
 
 ## Goal
 
@@ -168,13 +168,19 @@ Result:
 - Blockers/leftovers: native Steam SDK adapter and client-to-network-session UI wiring are not implemented; direct TCP is a transport boundary, not playable multiplayer.
 - Next step: WP-9 documentation cleanup, platform/export verification, and release checks.
 
-### WP-9 Documentation, cleanup, verification, and release checks [ ]
+### WP-9 Documentation, cleanup, verification, and release checks [x]
 Depends on: all implementation WPs
 Agent: task-worker
 Files: README, CLAUDE, docs, CI, export presets, unused scaffold files
 Do: Remove unused `.gitkeep`/empty directories, add exact platform/scenario instructions, update verification matrices, run verify, export checks, and commit/push each completed package.
 Check: verify green; git status clean after logical package commits.
 Result:
+- Updated README, GettingStarted, PlatformSupport, Networking, Architecture, and CLAUDE with launch, controls, scenarios, build commands, Steam limits, and an honest platform matrix.
+- Fixed all three export-preset option sections; Godot headless editor/build reports no preset-key errors.
+- Removed 11 unused `.gitkeep` files and the now-empty scaffold directories.
+- CI now runs tests plus solution/client builds on Windows, macOS, and Linux; Godot headless build/launch is configured on Ubuntu.
+- Verification: 48/48 tests pass; solution and client builds pass with zero warnings; Godot 4.8 Mono headless build and two-frame launch pass; `git diff --check` passes.
+- Left unverified: native standalone exports/runtimes and Steam multiplayer; CI jobs are configured but have not run here. No commit/push by this worker; orchestrator commits after verification.
 
 ## Decisions
 

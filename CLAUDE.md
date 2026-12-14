@@ -13,8 +13,10 @@ Project guidance and development conventions.
 ## Commands
 
 - `dotnet test SettlementRTS.slnx --nologo`
+- `dotnet build SettlementRTS.slnx --nologo`
 - `dotnet build client/SettlementRTS.Client.csproj --nologo`
-- Godot headless build: `tools/godot/Godot_mono.app/Contents/MacOS/Godot --headless --build-solutions --quit`
+- Godot headless build: `tools/godot/Godot_mono.app/Contents/MacOS/Godot --headless --editor --path . --build-solutions --quit`
+- Godot headless launch: `tools/godot/Godot_mono.app/Contents/MacOS/Godot --headless --path . --quit-after 2`
 
 ## Multiplayer and Platforms
 

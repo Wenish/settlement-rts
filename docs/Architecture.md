@@ -22,3 +22,13 @@ All gameplay mutations use `IGameCommand`. The UI may only translate player inpu
 ## Synchronization
 
 The initial network model is host-authoritative. Hosts execute validated commands and broadcast compact full snapshots containing stable entity identifiers. Clients apply snapshots and interpolate visual movement.
+
+## Build and run boundaries
+
+`dotnet build SettlementRTS.slnx` builds the pure simulation, platform-boundary project,
+client, and tests; `dotnet test SettlementRTS.slnx` runs the automated test suite.
+Godot's `--headless --editor --path . --build-solutions --quit` builds the C# project
+through the editor, and `--headless --path . --quit-after 2` smoke-launches the configured
+scene. Neither command exports a standalone native game. Windows/macOS/Linux export
+presets require matching Godot export templates. Steam contracts are isolated from the
+simulation and remain offline abstractions until a native adapter is supplied.

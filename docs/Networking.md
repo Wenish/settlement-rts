@@ -28,6 +28,13 @@ App ID 480 by default) and filters returned lobbies by App ID, protocol version,
 Steam or depend on credentials. A native adapter must authenticate Steam identities and bind them
 to host-assigned player IDs; command payload player IDs are not authentication.
 
+### Using the current build
+
+Run **QUICK PLAY** or select an offline option in **SKIRMISH SETUP**; no Steam login is needed.
+The menu's networking and Steam entries display status only. App ID 480 is metadata for
+development/testing, not a configured production application ID. There is no user-facing
+Steam initialization, lobby flow, or direct-TCP match connection to launch.
+
 No native Steam adapter, Steam Networking Sockets transport, lobby UI workflow, or real Steam
-multiplayer is implemented or claimed as verified. TCP transport and lobby metadata tests use local
-loopback/fakes only.
+multiplayer is implemented or verified. TCP transport and lobby metadata tests use local
+loopback/fakes only; neither implies external multiplayer verification.
