@@ -5,7 +5,7 @@
 |---|---|
 | Project | Settlement RTS |
 | Studio | Voxel Core Lab GmbH |
-| Version | 0.2 |
+| Version | 0.3 |
 | Status | Initial Game Design |
 | Genre | Settlement Building / Real-Time Strategy |
 | Platform | PC |
@@ -634,6 +634,9 @@ Bedingungen berücksichtigt:
 
 Der Spieler erhält vor der Platzierung eine visuelle
 Rückmeldung über die Gültigkeit des Bauplatzes.
+Die Prototypvisualisierung muss Einheiten, Ressourcen,
+Gebäude und baurelevante Zustände klar unterscheidbar
+darstellen.
 
 ## 6.3 Building Categories
 
@@ -2611,3 +2614,4 @@ Dokumenten spezifiziert.
 |---|---|
 | 0.1 | Initial Game Design |
 | 0.2 | Added modern unit control, tactical gameplay, responsiveness requirements and descriptive working title |
+| 0.3 | Added prototype readability requirement (DD-001) |

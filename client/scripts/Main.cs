@@ -13,7 +13,8 @@ public partial class Main : Node
         MeshInstance3D SelectionRing,
         MeshInstance3D HealthBack,
         MeshInstance3D HealthFill,
-        MeshInstance3D Cargo);
+        MeshInstance3D Cargo,
+        Vector3 CenterOffset);
 
     private const int LocalPlayerId = 1;
     private const float CameraBackOffset = 30f;
@@ -26,6 +27,13 @@ public partial class Main : Node
     private readonly List<int> _selected = new();
     private readonly List<Button> _miniCells = new();
     private readonly List<(Node3D Node, float Remaining)> _commandMarkers = new();
+    private Node3D? _placementPreview;
+    private MeshInstance3D? _placementPreviewBody;
+    private MeshInstance3D? _placementPreviewFootprint;
+    private StandardMaterial3D? _placementPreviewMaterial;
+    private Vec2? _placementPreviewAnchor;
+    private int _placementPreviewValidationTick = -1;
+    private bool? _placementPreviewIsValid;
     private double _accumulator;
     private bool _paused;
     private bool _placingBuilding;
@@ -132,6 +140,13 @@ public partial class Main : Node
         _visuals.Clear();
         _previousPositions.Clear();
         _commandMarkers.Clear();
+        _placementPreview = null;
+        _placementPreviewBody = null;
+        _placementPreviewFootprint = null;
+        _placementPreviewMaterial = null;
+        _placementPreviewAnchor = null;
+        _placementPreviewValidationTick = -1;
+        _placementPreviewIsValid = null;
         _accumulator = 0;
         BuildWorld();
         BuildGameHud();
@@ -191,6 +206,34 @@ public partial class Main : Node
         }
     }
 
+    private string DescribeSelection(Entity entity)
+    {
+        if (entity.Kind == EntityKind.ConstructionSite && entity.ConstructionKind is { } kind &&
+            BuildingDefinitions.All.TryGetValue(kind, out var definition))
+        {
+            var remaining = entity.ConstructionRemaining.Count == 0
+                ? (entity.AssignedWorkerIds.Count == 0 ? "Builder needed" : $"Building {entity.ConstructionProgress:P0}")
+                : "Needs " + string.Join(", ", entity.ConstructionRemaining.OrderBy(pair => pair.Key)
+                    .Select(pair => $"{pair.Value} {pair.Key}"));
+            return $"{definition.DisplayName} site · {remaining}";
+        }
+        return $"{entity.Kind} · {entity.Health}/{entity.MaxHealth} HP · {entity.CurrentTask}";
+    }
+
+    private void AssignBuilder(int constructionSiteId)
+    {
+        if (_simulation is null) return;
+        var worker = _simulation.Entities.Values.OrderBy(entity => entity.Id).FirstOrDefault(entity =>
+            entity.OwnerPlayerId == LocalPlayerId && entity.Profession == Profession.FreeSettler &&
+            entity.AssignedWorkerId is null);
+        if (worker is null)
+        {
+            SetNotice("No free settler available to become a builder.");
+            return;
+        }
+        Submit(new SetWorkforceAssignmentCommand(LocalPlayerId, constructionSiteId, worker.Id));
+    }
+
     private void AddTerrainObstacles()
     {
         if (_simulation is null || _world is null) return;
@@ -231,7 +274,7 @@ public partial class Main : Node
         var leftContent = new VBoxContainer();
         left.AddChild(leftContent);
         AddLabel(leftContent, "CONSTRUCTION", 18, new Color("e8c98d"));
-        AddLabel(leftContent, "Choose a building, then click a valid site.", 12);
+        AddLabel(leftContent, "Green footprint = valid site. Red = blocked or outside your territory.", 12);
         foreach (var kind in new[] { EntityKind.Residence, EntityKind.Woodcutter, EntityKind.Sawmill, EntityKind.Stonecutter, EntityKind.Storage, EntityKind.Barracks, EntityKind.GuardTower })
         {
             var display = BuildingDefinitions.All[kind].DisplayName;
@@ -301,6 +344,7 @@ public partial class Main : Node
             }
         }
         SyncVisuals((float)Math.Clamp(_accumulator / GameSimulation.FixedDeltaSeconds, 0, 1));
+        UpdatePlacementPreview();
         UpdateCommandMarkers((float)delta);
         HandleCamera(delta);
         UpdateHud();
@@ -408,10 +452,16 @@ public partial class Main : Node
             if (OverHud(mouse.Position) || !TryGetMapPosition(mouse.Position, out var point)) return;
             if (_placingBuilding)
             {
-                var placed = _simulation.SubmitCommand(new PlaceBuildingCommand(LocalPlayerId, _buildingToPlace, point));
-                SetNotice(placed ? $"{BuildingDefinitions.All[_buildingToPlace].DisplayName} site placed." :
-                    "Invalid site or insufficient territory.");
-                _placingBuilding = false;
+                var anchor = new Vec2(Math.Floor(point.X), Math.Floor(point.Y));
+                var placed = _simulation.SubmitCommand(new PlaceBuildingCommand(LocalPlayerId, _buildingToPlace, anchor));
+                if (placed)
+                {
+                    SetNotice($"{BuildingDefinitions.All[_buildingToPlace].DisplayName} site placed. Select it to assign a builder.");
+                    _placingBuilding = false;
+                    ClearPlacementPreview();
+                }
+                else
+                    SetNotice("Invalid site. Move to a green footprint; placement mode stays active.");
                 return;
             }
             _selectionStart = mouse.Position;
@@ -437,8 +487,9 @@ public partial class Main : Node
             foreach (var entity in _simulation.Entities.Values.Where(entity => entity.OwnerPlayerId == LocalPlayerId)
                          .OrderBy(entity => entity.Id))
             {
-                var screenPoint = _camera?.UnprojectPosition(new Vector3((float)entity.Position.X, 0.8f,
-                    (float)entity.Position.Y)) ?? new Vector2(-1, -1);
+                var center = GetVisualCenter(entity);
+                var screenPoint = _camera?.UnprojectPosition(new Vector3((float)center.X, 0.8f,
+                    (float)center.Y)) ?? new Vector2(-1, -1);
                 if (dragRect.HasPoint(screenPoint) && !_selected.Contains(entity.Id)) _selected.Add(entity.Id);
             }
         }
@@ -498,8 +549,8 @@ public partial class Main : Node
         var units = _selected.Where(id => _simulation.Entities.ContainsKey(id))
             .Select(id => _simulation.Entities[id]).ToArray();
         if (units.Length == 0) return;
-        var centerX = units.Average(entity => entity.Position.X);
-        var centerZ = units.Average(entity => entity.Position.Y);
+        var centerX = units.Average(entity => GetVisualCenter(entity).X);
+        var centerZ = units.Average(entity => GetVisualCenter(entity).Y);
         _camera.Position = new Vector3((float)centerX, _camera.Position.Y,
             (float)centerZ + CameraBackOffset);
         ClampCamera();
@@ -521,8 +572,26 @@ public partial class Main : Node
 
     private Entity? FindEntityAt(Vec2 point) => _simulation?.Entities.Values
         .Where(entity => entity.OwnerPlayerId != 0)
-        .OrderBy(entity => entity.Position.LengthSquaredTo(point))
-        .FirstOrDefault(entity => entity.Position.LengthSquaredTo(point) <= 9);
+        .OrderBy(entity => GetVisualCenter(entity).LengthSquaredTo(point))
+        .FirstOrDefault(entity =>
+        {
+            var kind = entity.Kind == EntityKind.ConstructionSite
+                ? entity.ConstructionKind
+                : entity.Kind;
+            if (kind is { } buildingKind && BuildingDefinitions.All.TryGetValue(buildingKind, out var definition))
+                return point.X >= entity.Position.X && point.X < entity.Position.X + definition.FootprintWidth &&
+                       point.Y >= entity.Position.Y && point.Y < entity.Position.Y + definition.FootprintHeight;
+            return entity.Position.LengthSquaredTo(point) <= 9;
+        });
+
+    private static Vec2 GetVisualCenter(Entity entity)
+    {
+        var kind = entity.Kind == EntityKind.ConstructionSite ? entity.ConstructionKind : entity.Kind;
+        if (kind is { } buildingKind && BuildingDefinitions.All.TryGetValue(buildingKind, out var definition))
+            return new Vec2(entity.Position.X + definition.FootprintWidth * 0.5,
+                entity.Position.Y + definition.FootprintHeight * 0.5);
+        return entity.Position;
+    }
 
     private bool OverHud(Vector2 point) => point.X < 270 || point.X > GetViewport().GetVisibleRect().Size.X - 270 ||
         point.Y < 76 || point.Y > GetViewport().GetVisibleRect().Size.Y - 220;
@@ -551,14 +620,15 @@ public partial class Main : Node
             var previous = _previousPositions.GetValueOrDefault(entity.Id, entity.Position);
             var x = previous.X + (entity.Position.X - previous.X) * interpolation;
             var z = previous.Y + (entity.Position.Y - previous.Y) * interpolation;
-            visual.Root.Position = new Vector3((float)x, 0, (float)z);
+            visual.Root.Position = new Vector3((float)x + visual.CenterOffset.X, 0,
+                (float)z + visual.CenterOffset.Z);
             visual.SelectionRing.Visible = _selected.Contains(entity.Id);
             var damagedOrSelected = entity.Health < entity.MaxHealth || _selected.Contains(entity.Id);
             visual.HealthBack.Visible = damagedOrSelected;
             visual.HealthFill.Visible = damagedOrSelected;
             var healthRatio = entity.MaxHealth <= 0 ? 0 : Math.Clamp((float)entity.Health / entity.MaxHealth, 0, 1);
             visual.HealthFill.Scale = new Vector3(healthRatio, 1, 1);
-            visual.HealthFill.Position = new Vector3(-0.45f * (1 - healthRatio), 2.45f, 0);
+            visual.HealthFill.Position = new Vector3(-0.45f * (1 - healthRatio), visual.HealthBack.Position.Y, 0);
             var cargo = entity.Inventory.Amounts.Values.Sum();
             visual.Cargo.Visible = entity.Kind == EntityKind.Carrier && cargo > 0;
             visual.Cargo.Scale = new Vector3(1, Math.Clamp(cargo / 8f, 0.6f, 1.4f), 1);
@@ -576,19 +646,29 @@ public partial class Main : Node
         var root = new Node3D { Name = $"{entity.Kind}-{entity.Id}" };
         var unit = UnitDefinitions.All.ContainsKey(entity.Kind);
         var building = BuildingDefinitions.All.ContainsKey(entity.Kind) || entity.Kind == EntityKind.ConstructionSite;
+        var constructionSite = entity.Kind == EntityKind.ConstructionSite;
+        var buildingKind = constructionSite ? entity.ConstructionKind ?? EntityKind.Residence : entity.Kind;
+        var definition = BuildingDefinitions.All.GetValueOrDefault(buildingKind);
+        var footprintWidth = building ? definition?.FootprintWidth ?? 3 : 1;
+        var footprintHeight = building ? definition?.FootprintHeight ?? 3 : 1;
+        var centerOffset = building
+            ? new Vector3(footprintWidth * 0.5f, 0, footprintHeight * 0.5f)
+            : Vector3.Zero;
+        var bodyHeight = constructionSite ? 0.16f : 1.5f;
         var body = new MeshInstance3D
         {
             Mesh = unit
                 ? new CapsuleMesh { Radius = 0.34f, Height = 1.35f }
                 : building
-                    ? new BoxMesh { Size = new Vector3(2.5f, 1.7f, 2.5f) }
+                    ? new BoxMesh { Size = new Vector3(footprintWidth * 0.78f, bodyHeight, footprintHeight * 0.78f) }
                     : entity.Kind == EntityKind.Tree
                         ? new CylinderMesh { TopRadius = 0.12f, BottomRadius = 0.2f, Height = 1.4f }
                         : new SphereMesh { Radius = entity.Kind == EntityKind.StoneDeposit ? 0.72f : 0.42f },
-            Position = new Vector3(0, unit ? 0.75f : building ? 0.9f : 0.7f, 0),
+            Position = new Vector3(0, unit ? 0.75f : building ? bodyHeight * 0.5f : 0.7f, 0),
         };
         var color = unit || building
-            ? entity.OwnerPlayerId == LocalPlayerId ? new Color("477ed0") :
+            ? constructionSite ? new Color("a99d85") :
+                entity.OwnerPlayerId == LocalPlayerId ? new Color("477ed0") :
                 entity.OwnerPlayerId > 0 ? new Color("c6564e") : new Color("8c7655")
             : entity.Kind == EntityKind.Tree ? new Color("665039")
             : entity.Kind == EntityKind.StoneDeposit ? new Color("9a9b91")
@@ -605,27 +685,42 @@ public partial class Main : Node
             canopy.SetSurfaceOverrideMaterial(0, new StandardMaterial3D { AlbedoColor = new Color("386641") });
             root.AddChild(canopy);
         }
-        if (building)
+        if (building && !constructionSite)
         {
+            var roofColor = buildingKind switch
+            {
+                EntityKind.Residence or EntityKind.SmallResidence or EntityKind.MediumResidence or EntityKind.LargeResidence =>
+                    new Color("b66a45"),
+                EntityKind.Woodcutter or EntityKind.Forester or EntityKind.GrainFarm or EntityKind.LivestockFarm =>
+                    new Color("718d4f"),
+                EntityKind.Sawmill or EntityKind.Stonecutter or EntityKind.StoneMine or EntityKind.IronMine or
+                    EntityKind.CoalMine or EntityKind.GoldMine => new Color("687d8b"),
+                EntityKind.Barracks or EntityKind.GuardTower or EntityKind.SmallTower or EntityKind.LargeTower or
+                    EntityKind.Castle => new Color("984e47"),
+                _ => new Color("b68a50"),
+            };
             var roof = new MeshInstance3D
             {
                 Position = new Vector3(0, 1.9f, 0),
-                Mesh = new CylinderMesh { TopRadius = 0, BottomRadius = 1.9f, Height = 0.9f },
+                Mesh = new CylinderMesh { TopRadius = 0, BottomRadius = 1.45f, Height = 0.9f },
+                Scale = new Vector3(footprintWidth / 3f, 1, footprintHeight / 3f),
             };
-            roof.SetSurfaceOverrideMaterial(0, new StandardMaterial3D { AlbedoColor = new Color("b68a50") });
+            roof.SetSurfaceOverrideMaterial(0, new StandardMaterial3D { AlbedoColor = roofColor });
             root.AddChild(roof);
         }
         var ring = new MeshInstance3D
         {
             Mesh = new TorusMesh { InnerRadius = 0.52f, OuterRadius = 0.62f },
             Position = new Vector3(0, 0.1f, 0),
+            Scale = building ? new Vector3(footprintWidth * 0.72f, 1, footprintHeight * 0.72f) : Vector3.One,
             Visible = false,
         };
         ring.SetSurfaceOverrideMaterial(0, new StandardMaterial3D { AlbedoColor = new Color("f5d875"), Emission = new Color("8f6e2b") });
         root.AddChild(ring);
-        var healthBack = CreateBarMesh(new Color("2c201b"), new Vector3(0, 2.45f, 0));
+        var healthBarPosition = new Vector3(0, building ? 2.65f : 2.45f, 0);
+        var healthBack = CreateBarMesh(new Color("2c201b"), healthBarPosition);
         var healthFill = CreateBarMesh(entity.OwnerPlayerId == LocalPlayerId ? new Color("79d16f") : new Color("df6258"),
-            new Vector3(0, 2.45f, 0));
+            healthBarPosition);
         root.AddChild(healthBack);
         root.AddChild(healthFill);
         var cargo = new MeshInstance3D
@@ -636,7 +731,7 @@ public partial class Main : Node
         };
         cargo.SetSurfaceOverrideMaterial(0, new StandardMaterial3D { AlbedoColor = new Color("a96f3e") });
         root.AddChild(cargo);
-        return new VisualParts(root, body, ring, healthBack, healthFill, cargo);
+        return new VisualParts(root, body, ring, healthBack, healthFill, cargo, centerOffset);
     }
 
     private static MeshInstance3D CreateBarMesh(Color color, Vector3 position)
@@ -693,7 +788,80 @@ public partial class Main : Node
     {
         _buildingToPlace = kind;
         _placingBuilding = true;
-        SetNotice($"Placement mode: {BuildingDefinitions.All[kind].DisplayName}. Left-click map to place; Esc cancels.");
+        CreatePlacementPreview(kind);
+        SetNotice($"Placing {BuildingDefinitions.All[kind].DisplayName}: green is valid, red is invalid. Esc cancels.");
+    }
+
+    private void CreatePlacementPreview(EntityKind kind)
+    {
+        ClearPlacementPreview();
+        if (_world is null) return;
+        var definition = BuildingDefinitions.All[kind];
+        var width = definition.FootprintWidth;
+        var height = definition.FootprintHeight;
+        _placementPreview = new Node3D { Name = "BuildingPlacementPreview" };
+        _placementPreviewFootprint = new MeshInstance3D
+        {
+            Mesh = new BoxMesh { Size = new Vector3(width, 0.08f, height) },
+            Position = new Vector3(width * 0.5f, 0.05f, height * 0.5f),
+        };
+        _placementPreviewBody = new MeshInstance3D
+        {
+            Mesh = new BoxMesh { Size = new Vector3(width * 0.78f, 0.3f, height * 0.78f) },
+            Position = new Vector3(width * 0.5f, 0.24f, height * 0.5f),
+        };
+        _placementPreviewMaterial = new StandardMaterial3D
+        {
+            AlbedoColor = new Color("ed5555", 0.48f),
+            Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
+            ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+        };
+        _placementPreviewBody.SetSurfaceOverrideMaterial(0, _placementPreviewMaterial);
+        _placementPreviewFootprint.SetSurfaceOverrideMaterial(0, _placementPreviewMaterial);
+        _placementPreview.AddChild(_placementPreviewFootprint);
+        _placementPreview.AddChild(_placementPreviewBody);
+        _world.AddChild(_placementPreview);
+    }
+
+    private void UpdatePlacementPreview()
+    {
+        if (!_placingBuilding || _placementPreview is null || _placementPreviewMaterial is null || _simulation is null)
+            return;
+        if (!TryGetMapPosition(GetViewport().GetMousePosition(), out var point))
+        {
+            _placementPreview.Visible = false;
+            return;
+        }
+
+        var anchor = new Vec2(Math.Floor(point.X), Math.Floor(point.Y));
+        _placementPreview.Position = new Vector3((float)anchor.X, 0, (float)anchor.Y);
+        _placementPreview.Visible = true;
+        var anchorChanged = !_placementPreviewAnchor.HasValue ||
+                            _placementPreviewAnchor.Value.X != anchor.X ||
+                            _placementPreviewAnchor.Value.Y != anchor.Y;
+        if (!anchorChanged && _placementPreviewValidationTick == _simulation.Tick) return;
+        _placementPreviewAnchor = anchor;
+        _placementPreviewValidationTick = _simulation.Tick;
+        var valid = _simulation.IsValidBuildingPosition(_buildingToPlace, LocalPlayerId, anchor);
+        if (_placementPreviewIsValid != valid)
+        {
+            _placementPreviewMaterial.AlbedoColor = valid
+                ? new Color("48d783", 0.42f)
+                : new Color("ed5555", 0.48f);
+            _placementPreviewIsValid = valid;
+        }
+    }
+
+    private void ClearPlacementPreview()
+    {
+        _placementPreview?.QueueFree();
+        _placementPreview = null;
+        _placementPreviewBody = null;
+        _placementPreviewFootprint = null;
+        _placementPreviewMaterial = null;
+        _placementPreviewAnchor = null;
+        _placementPreviewValidationTick = -1;
+        _placementPreviewIsValid = null;
     }
 
     private void StopSelected()
@@ -709,7 +877,7 @@ public partial class Main : Node
         foreach (var child in _selectionActions.GetChildren()) child.QueueFree();
         var entities = _selected.Where(id => _simulation!.Entities.ContainsKey(id)).Select(id => _simulation!.Entities[id]).ToArray();
         _selectionLabel.Text = entities.Length == 0 ? "Nothing selected" :
-            string.Join("\n", entities.Select(entity => $"{entity.Kind} · {entity.Health}/{entity.MaxHealth} HP · {entity.CurrentTask}"));
+            string.Join("\n", entities.Select(DescribeSelection));
         if (entities.Length == 0) return;
         var building = entities.FirstOrDefault(entity => entity.OwnerPlayerId == LocalPlayerId && entity.Kind == EntityKind.Barracks);
         if (building is not null)
@@ -728,6 +896,17 @@ public partial class Main : Node
                     e.OwnerPlayerId == LocalPlayerId && e.Profession == Profession.FreeSettler && e.AssignedWorkerId is null);
                 Submit(new SetWorkforceAssignmentCommand(LocalPlayerId, selectedBuilding.Id, worker?.Id));
             });
+        }
+        foreach (var site in entities.Where(entity => entity.OwnerPlayerId == LocalPlayerId &&
+                     entity.Kind == EntityKind.ConstructionSite))
+        {
+            var hasBuilder = site.AssignedWorkerIds.Any(workerId =>
+                _simulation!.Entities.TryGetValue(workerId, out var worker) && worker.Profession == Profession.Builder);
+            if (hasBuilder)
+                AddButton(_selectionActions, "Release builder", () =>
+                    Submit(new SetWorkforceAssignmentCommand(LocalPlayerId, site.Id, null)));
+            else
+                AddButton(_selectionActions, "Assign builder", () => AssignBuilder(site.Id));
         }
         if (entities.Any(entity => UnitDefinitions.All.ContainsKey(entity.Kind)))
         {
@@ -857,6 +1036,7 @@ public partial class Main : Node
     private void HandleEscapePlacement()
     {
         _placingBuilding = false;
+        ClearPlacementPreview();
         _notice = "Placement cancelled.";
     }
 
@@ -886,6 +1066,13 @@ public partial class Main : Node
         _selectionActions = null;
         _minimap = null;
         _miniCells.Clear();
+        _placementPreview = null;
+        _placementPreviewBody = null;
+        _placementPreviewFootprint = null;
+        _placementPreviewMaterial = null;
+        _placementPreviewAnchor = null;
+        _placementPreviewValidationTick = -1;
+        _placementPreviewIsValid = null;
         if (_world is not null) { _world.QueueFree(); _world = null; }
         _camera = null;
         _screen = null;

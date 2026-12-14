@@ -21,4 +21,10 @@ oder in die zuständige Detail-Spezifikation übernommen.
 
 ## Entscheidungen
 
-_Noch keine Einträge._
+### DD-001 – Lesbare Prototypvisualisierung
+- Datum: 2026-12-14
+- Status: Gültig
+- Entscheidung: Die Prototypvisualisierung muss Einheiten, Ressourcen, Gebäude und baurelevante Zustände klar unterscheidbar darstellen.
+- Begründung: Die aktuelle Darstellung ist schwer zu verstehen.
+- Betrifft: GDD §6.2
+- Ersetzt: Bisherige Annahme ohne ausdrückliche Lesbarkeitsanforderung
