@@ -27,6 +27,10 @@ public partial class Main : Node
     private readonly List<int> _selected = new();
     private readonly List<Button> _miniCells = new();
     private readonly List<(Node3D Node, float Remaining)> _commandMarkers = new();
+    private Node3D? _territoryPosts;
+    private int _territoryVisualTick = -1;
+    private int[] _territoryOwnership = Array.Empty<int>();
+    private bool _hasTerritorySnapshot;
     private Node3D? _placementPreview;
     private MeshInstance3D? _placementPreviewBody;
     private MeshInstance3D? _placementPreviewFootprint;
@@ -140,6 +144,10 @@ public partial class Main : Node
         _visuals.Clear();
         _previousPositions.Clear();
         _commandMarkers.Clear();
+        _territoryPosts = null;
+        _territoryVisualTick = -1;
+        _territoryOwnership = Array.Empty<int>();
+        _hasTerritorySnapshot = false;
         _placementPreview = null;
         _placementPreviewBody = null;
         _placementPreviewFootprint = null;
@@ -156,9 +164,19 @@ public partial class Main : Node
     {
         _world = new Node3D { Name = "World" };
         AddChild(_world);
+        var surroundings = new MeshInstance3D
+        {
+            Position = new Vector3(_simulation!.Width / 2f, -0.03f, _simulation.Height / 2f),
+            Mesh = new PlaneMesh { Size = new Vector2(_simulation.Width + 160, _simulation.Height + 160) },
+        };
+        surroundings.SetSurfaceOverrideMaterial(0, new StandardMaterial3D { AlbedoColor = new Color("718b62"), Roughness = 1 });
+        _world.AddChild(surroundings);
         var ground = new StaticBody3D { Name = "Ground", Position = new Vector3(_simulation!.Width / 2f, -0.1f, _simulation.Height / 2f) };
-        var groundMesh = new MeshInstance3D { Mesh = new BoxMesh { Size = new Vector3(_simulation.Width, 0.2f, _simulation.Height) } };
-        groundMesh.SetSurfaceOverrideMaterial(0, new StandardMaterial3D { AlbedoColor = new Color("52764b") });
+        var groundMesh = new MeshInstance3D
+        {
+            Mesh = new BoxMesh { Size = new Vector3(_simulation.Width, 0.2f, _simulation.Height) },
+        };
+        groundMesh.SetSurfaceOverrideMaterial(0, new StandardMaterial3D { AlbedoColor = new Color("91b875"), Roughness = 1 });
         ground.AddChild(groundMesh);
         var collider = new CollisionShape3D { Shape = new BoxShape3D { Size = new Vector3(_simulation.Width, 0.2f, _simulation.Height) } };
         ground.AddChild(collider);
@@ -169,12 +187,18 @@ public partial class Main : Node
         {
             Name = "RTSCamera",
             Projection = Camera3D.ProjectionType.Orthogonal,
-            Size = 52,
+            Size = 28,
             Position = new Vector3(_simulation.Width / 2f, 42, _simulation.Height / 2f + CameraBackOffset),
             Current = true,
         };
         _world.AddChild(_camera);
-        _camera.LookAt(new Vector3(_simulation.Width / 2f, 0, _simulation.Height / 2f), Vector3.Up);
+        var headquarters = _simulation.Entities.Values.OrderBy(entity => entity.Id).FirstOrDefault(entity =>
+            entity.OwnerPlayerId == LocalPlayerId && entity.Kind == EntityKind.Headquarters);
+        var initialFocus = headquarters is null
+            ? new Vec2(_simulation.Width / 2f, _simulation.Height / 2f)
+            : GetVisualCenter(headquarters);
+        _camera.Position = new Vector3((float)initialFocus.X, 42, (float)initialFocus.Y + CameraBackOffset);
+        _camera.LookAt(new Vector3((float)initialFocus.X, 0, (float)initialFocus.Y), Vector3.Up);
         _world.AddChild(new DirectionalLight3D
         {
             RotationDegrees = new Vector3(-48, -30, 0),
@@ -188,19 +212,23 @@ public partial class Main : Node
     {
         if (_simulation is null || _world is null) return;
         var random = new Random(unchecked(_simulation.Seed ^ 0x47524153));
-        var colors = new[] { "587b4e", "5c8052", "4f7449", "628353" };
-        for (var index = 0; index < 150; index++)
+        var colors = new[] { "a4c985", "9bc47c", "b0ce8b", "8fba74" };
+        for (var gridZ = 0; gridZ < _simulation.Height / 4; gridZ++)
+        for (var gridX = 0; gridX < _simulation.Width / 4; gridX++)
         {
+            var radius = random.Next(65, 106) / 100f;
             var patch = new MeshInstance3D
             {
-                Position = new Vector3(random.Next(1, _simulation.Width - 1), 0.015f,
-                    random.Next(1, _simulation.Height - 1)),
-                Mesh = new PlaneMesh { Size = new Vector2(random.Next(2, 6), random.Next(2, 6)) },
+                Position = new Vector3(2 + gridX * 4 + random.Next(-40, 41) / 100f, 0.02f,
+                    2 + gridZ * 4 + random.Next(-40, 41) / 100f),
+                Scale = new Vector3(radius, 1, radius * random.Next(75, 111) / 100f),
+                Mesh = new CylinderMesh { TopRadius = 1, BottomRadius = 1, Height = 0.025f, RadialSegments = 7 },
             };
             patch.SetSurfaceOverrideMaterial(0, new StandardMaterial3D
             {
                 AlbedoColor = new Color(colors[random.Next(colors.Length)]),
                 Roughness = 1,
+                ShadingMode = BaseMaterial3D.ShadingModeEnum.PerPixel,
             });
             _world.AddChild(patch);
         }
@@ -237,18 +265,31 @@ public partial class Main : Node
     private void AddTerrainObstacles()
     {
         if (_simulation is null || _world is null) return;
-        var material = new StandardMaterial3D { AlbedoColor = new Color("77766b"), Roughness = 1 };
         for (var z = 0; z < _simulation.Height; z++)
         for (var x = 0; x < _simulation.Width; x++)
         {
             if (!_simulation.IsTerrainBlocked(x, z)) continue;
-            var rock = new MeshInstance3D
+            var random = new Random(unchecked(_simulation.Seed ^ (x * 73856093) ^ (z * 19349663)));
+            var rockPile = new Node3D { Position = new Vector3(x + 0.5f, 0, z + 0.5f) };
+            for (var piece = 0; piece < 3; piece++)
             {
-                Position = new Vector3(x + 0.5f, 0.32f, z + 0.5f),
-                Mesh = new BoxMesh { Size = new Vector3(0.94f, 0.64f, 0.94f) },
-            };
-            rock.SetSurfaceOverrideMaterial(0, material);
-            _world.AddChild(rock);
+                var radius = random.Next(28, 48) / 100f;
+                var rock = new MeshInstance3D
+                {
+                    Position = new Vector3((random.Next(15, 86) - 50) / 100f, radius * 0.62f,
+                        (random.Next(15, 86) - 50) / 100f),
+                    RotationDegrees = new Vector3(random.Next(-12, 13), random.Next(0, 360), random.Next(-12, 13)),
+                    Scale = new Vector3(1.2f, 0.8f, 0.95f),
+                    Mesh = new SphereMesh { Radius = radius, Height = radius * 1.65f, RadialSegments = 6, Rings = 3 },
+                };
+                rock.SetSurfaceOverrideMaterial(0, new StandardMaterial3D
+                {
+                    AlbedoColor = new Color(piece == 1 ? "b6b5a6" : "898d81"),
+                    Roughness = 1,
+                });
+                rockPile.AddChild(rock);
+            }
+            _world.AddChild(rockPile);
         }
     }
 
@@ -344,6 +385,7 @@ public partial class Main : Node
             }
         }
         SyncVisuals((float)Math.Clamp(_accumulator / GameSimulation.FixedDeltaSeconds, 0, 1));
+        SyncTerritoryPosts();
         UpdatePlacementPreview();
         UpdateCommandMarkers((float)delta);
         HandleCamera(delta);
@@ -513,10 +555,13 @@ public partial class Main : Node
         if (Input.IsKeyPressed(Key.S) || Input.IsKeyPressed(Key.Down)) direction.Y += 1;
         var viewportSize = GetViewport().GetVisibleRect().Size;
         var mouse = GetViewport().GetMousePosition();
-        if (mouse.X <= 8) direction.X -= 1;
-        else if (mouse.X >= viewportSize.X - 8) direction.X += 1;
-        if (mouse.Y <= 8) direction.Y -= 1;
-        else if (mouse.Y >= viewportSize.Y - 8) direction.Y += 1;
+        if (mouse.X >= 0 && mouse.X < viewportSize.X && mouse.Y >= 0 && mouse.Y < viewportSize.Y)
+        {
+            if (mouse.X <= 8) direction.X -= 1;
+            else if (mouse.X >= viewportSize.X - 8) direction.X += 1;
+            if (mouse.Y <= 8) direction.Y -= 1;
+            else if (mouse.Y >= viewportSize.Y - 8) direction.Y += 1;
+        }
         if (direction != Vector2.Zero)
         {
             var speed = 26f * Math.Max(0.65f, _camera.Size / 52f);
@@ -530,15 +575,9 @@ public partial class Main : Node
     private void ClampCamera()
     {
         if (_simulation is null || _camera is null) return;
-        var size = GetViewport().GetVisibleRect().Size;
-        var aspect = size.Y <= 0 ? 1f : size.X / size.Y;
-        var halfX = _camera.Size * aspect * 0.47f;
-        var halfZ = _camera.Size * 0.58f;
-        var centerX = Math.Clamp(_camera.Position.X, Math.Min(halfX, _simulation.Width * 0.5f),
-            Math.Max(_simulation.Width - halfX, _simulation.Width * 0.5f));
+        var centerX = Math.Clamp(_camera.Position.X, 0, _simulation.Width);
         var focusZ = _camera.Position.Z - CameraBackOffset;
-        focusZ = Math.Clamp(focusZ, Math.Min(halfZ, _simulation.Height * 0.5f),
-            Math.Max(_simulation.Height - halfZ, _simulation.Height * 0.5f));
+        focusZ = Math.Clamp(focusZ, 0, _simulation.Height);
         _camera.Position = new Vector3(centerX, _camera.Position.Y, focusZ + CameraBackOffset);
         _camera.LookAt(new Vector3(centerX, 0, focusZ), Vector3.Up);
     }
@@ -641,6 +680,111 @@ public partial class Main : Node
         }
     }
 
+    private void SyncTerritoryPosts()
+    {
+        if (_simulation is null || _world is null || _territoryVisualTick == _simulation.Tick) return;
+        _territoryVisualTick = _simulation.Tick;
+        var cellCount = _simulation.Width * _simulation.Height;
+        if (_territoryOwnership.Length != cellCount)
+            _territoryOwnership = new int[cellCount];
+        var changed = !_hasTerritorySnapshot;
+        for (var z = 0; z < _simulation.Height; z++)
+        for (var x = 0; x < _simulation.Width; x++)
+        {
+            var index = z * _simulation.Width + x;
+            var owner = _simulation.GetTerritory(x, z);
+            changed |= _territoryOwnership[index] != owner;
+            _territoryOwnership[index] = owner;
+        }
+        if (!changed) return;
+        _hasTerritorySnapshot = true;
+
+        var borders = new List<(Vector3 Position, int FirstOwner, int SecondOwner)>();
+        for (var z = 0; z < _simulation.Height; z++)
+        for (var x = 0; x < _simulation.Width; x++)
+        {
+            var owner = _territoryOwnership[z * _simulation.Width + x];
+            if (x + 1 < _simulation.Width && owner != _territoryOwnership[z * _simulation.Width + x + 1] &&
+                ((x + z) % 3 == 0 || z % 4 == 0))
+                AddBoundaryPost(owner, _territoryOwnership[z * _simulation.Width + x + 1], new Vector3(x + 1, 0, z + 0.5f));
+            if (z + 1 < _simulation.Height && owner != _territoryOwnership[(z + 1) * _simulation.Width + x] &&
+                ((x + z) % 3 == 0 || x % 4 == 0))
+                AddBoundaryPost(owner, _territoryOwnership[(z + 1) * _simulation.Width + x], new Vector3(x + 0.5f, 0, z + 1));
+            if (owner > 0 && x == 0 && (z % 3 == 0 ||
+                z > 0 && _territoryOwnership[(z - 1) * _simulation.Width] != owner ||
+                z + 1 < _simulation.Height && _territoryOwnership[(z + 1) * _simulation.Width] != owner))
+                AddBoundaryPost(owner, 0, new Vector3(0.18f, 0, z + 0.5f));
+            if (owner > 0 && x == _simulation.Width - 1 && (z % 3 == 0 ||
+                z > 0 && _territoryOwnership[(z - 1) * _simulation.Width + x] != owner ||
+                z + 1 < _simulation.Height && _territoryOwnership[(z + 1) * _simulation.Width + x] != owner))
+                AddBoundaryPost(owner, 0, new Vector3(_simulation.Width - 0.18f, 0, z + 0.5f));
+            if (owner > 0 && z == 0 && (x % 3 == 0 ||
+                x > 0 && _territoryOwnership[x - 1] != owner ||
+                x + 1 < _simulation.Width && _territoryOwnership[x + 1] != owner))
+                AddBoundaryPost(owner, 0, new Vector3(x + 0.5f, 0, 0.18f));
+            if (owner > 0 && z == _simulation.Height - 1 && (x % 3 == 0 ||
+                x > 0 && _territoryOwnership[z * _simulation.Width + x - 1] != owner ||
+                x + 1 < _simulation.Width && _territoryOwnership[z * _simulation.Width + x + 1] != owner))
+                AddBoundaryPost(owner, 0, new Vector3(x + 0.5f, 0, _simulation.Height - 0.18f));
+        }
+
+        _territoryPosts?.QueueFree();
+        _territoryPosts = new Node3D { Name = "TerritoryBoundaryPosts" };
+        foreach (var (position, firstOwner, secondOwner) in borders)
+        {
+            var contested = firstOwner > 0 && secondOwner > 0;
+            var flagCount = contested ? 2 : 1;
+            var post = new Node3D { Position = position };
+            var footing = new MeshInstance3D
+            {
+                Position = new Vector3(0, 0.08f, 0),
+                Mesh = new CylinderMesh { TopRadius = 0.19f, BottomRadius = 0.22f, Height = 0.16f, RadialSegments = 7 },
+            };
+            footing.SetSurfaceOverrideMaterial(0, new StandardMaterial3D { AlbedoColor = new Color("ad956c"), Roughness = 1 });
+            post.AddChild(footing);
+            var pole = new MeshInstance3D
+            {
+                Position = new Vector3(0, 0.72f, 0),
+                Mesh = new CylinderMesh { TopRadius = 0.055f, BottomRadius = 0.075f, Height = 1.2f, RadialSegments = 6 },
+            };
+            pole.SetSurfaceOverrideMaterial(0, new StandardMaterial3D { AlbedoColor = new Color("795638"), Roughness = 1 });
+            post.AddChild(pole);
+            for (var flagIndex = 0; flagIndex < flagCount; flagIndex++)
+            {
+                var owner = contested
+                    ? (flagIndex == 0 ? firstOwner : secondOwner)
+                    : firstOwner > 0 ? firstOwner : secondOwner;
+                var color = TeamColor(owner);
+                var pennant = new MeshInstance3D
+                {
+                    Position = new Vector3(contested ? 0.08f + flagIndex * 0.27f : 0.2f, 1.12f, 0),
+                    Mesh = new BoxMesh
+                    {
+                        Size = contested ? new Vector3(0.24f, 0.2f, 0.055f) : new Vector3(0.4f, 0.27f, 0.055f),
+                    },
+                };
+                pennant.SetSurfaceOverrideMaterial(0, new StandardMaterial3D
+                {
+                    AlbedoColor = color,
+                    Emission = color * 0.12f,
+                    Roughness = 0.8f,
+                });
+                post.AddChild(pennant);
+            }
+            _territoryPosts.AddChild(post);
+        }
+        _world.AddChild(_territoryPosts);
+
+        void AddBoundaryPost(int firstOwner, int secondOwner, Vector3 position)
+        {
+            if (firstOwner != secondOwner && (firstOwner > 0 || secondOwner > 0))
+                borders.Add((position, firstOwner, secondOwner));
+        }
+    }
+
+    private static Color TeamColor(int ownerId) =>
+        ownerId == LocalPlayerId ? new Color("4c91c5") : new Color("d76560");
+
     private VisualParts CreateVisual(Entity entity)
     {
         var root = new Node3D { Name = $"{entity.Kind}-{entity.Id}" };
@@ -651,39 +795,159 @@ public partial class Main : Node
         var definition = BuildingDefinitions.All.GetValueOrDefault(buildingKind);
         var footprintWidth = building ? definition?.FootprintWidth ?? 3 : 1;
         var footprintHeight = building ? definition?.FootprintHeight ?? 3 : 1;
+        var isTower = buildingKind is EntityKind.GuardTower or EntityKind.SmallTower or EntityKind.LargeTower or
+            EntityKind.LookoutTower;
+        var isFortress = buildingKind is EntityKind.Headquarters or EntityKind.Castle;
+        var isTallBuilding = isTower || isFortress;
         var centerOffset = building
             ? new Vector3(footprintWidth * 0.5f, 0, footprintHeight * 0.5f)
             : Vector3.Zero;
-        var bodyHeight = constructionSite ? 0.16f : 1.5f;
+        var bodyHeight = constructionSite ? 0.2f
+            : isFortress ? 2.45f
+            : isTower ? 1.95f
+            : 1.5f;
+        var isTree = entity.Kind == EntityKind.Tree;
+        var isStone = entity.Kind == EntityKind.StoneDeposit;
+        var isSiegeEngine = entity.Kind == EntityKind.Catapult;
         var body = new MeshInstance3D
         {
             Mesh = unit
-                ? new CapsuleMesh { Radius = 0.34f, Height = 1.35f }
+                ? isSiegeEngine
+                    ? new BoxMesh { Size = new Vector3(0.95f, 0.48f, 0.62f) }
+                    : new CapsuleMesh { Radius = 0.31f, Height = 1.25f, RadialSegments = 8, Rings = 4 }
                 : building
-                    ? new BoxMesh { Size = new Vector3(footprintWidth * 0.78f, bodyHeight, footprintHeight * 0.78f) }
-                    : entity.Kind == EntityKind.Tree
-                        ? new CylinderMesh { TopRadius = 0.12f, BottomRadius = 0.2f, Height = 1.4f }
-                        : new SphereMesh { Radius = entity.Kind == EntityKind.StoneDeposit ? 0.72f : 0.42f },
-            Position = new Vector3(0, unit ? 0.75f : building ? bodyHeight * 0.5f : 0.7f, 0),
+                    ? isTower
+                        ? new CylinderMesh
+                        {
+                            TopRadius = Math.Min(footprintWidth, footprintHeight) * 0.31f,
+                            BottomRadius = Math.Min(footprintWidth, footprintHeight) * 0.4f,
+                            Height = bodyHeight,
+                            RadialSegments = 8,
+                        }
+                        : new BoxMesh { Size = new Vector3(footprintWidth * 0.78f, bodyHeight, footprintHeight * 0.78f) }
+                    : isTree
+                        ? new CylinderMesh { TopRadius = 0.11f, BottomRadius = 0.22f, Height = 1.35f, RadialSegments = 6 }
+                        : new SphereMesh { Radius = isStone ? 0.68f : 0.42f, RadialSegments = 7, Rings = 4 },
+            Position = new Vector3(0, unit ? isSiegeEngine ? 0.42f : 0.72f : building ? bodyHeight * 0.5f : 0.68f, 0),
         };
         var color = unit || building
-            ? constructionSite ? new Color("a99d85") :
-                entity.OwnerPlayerId == LocalPlayerId ? new Color("477ed0") :
-                entity.OwnerPlayerId > 0 ? new Color("c6564e") : new Color("8c7655")
-            : entity.Kind == EntityKind.Tree ? new Color("665039")
-            : entity.Kind == EntityKind.StoneDeposit ? new Color("9a9b91")
-            : new Color("d1b56c");
+            ? constructionSite ? new Color("c7a978") : unit ? TeamColor(entity.OwnerPlayerId) : new Color("d9c49b")
+            : isTree ? new Color("79563d")
+            : isStone ? new Color("a7a99d")
+            : new Color("dfbd72");
         body.SetSurfaceOverrideMaterial(0, new StandardMaterial3D { AlbedoColor = color, Roughness = 0.9f });
         root.AddChild(body);
-        if (entity.Kind == EntityKind.Tree)
+        if (unit && !isSiegeEngine)
         {
-            var canopy = new MeshInstance3D
+            var head = new MeshInstance3D
             {
-                Position = new Vector3(0, 1.5f, 0),
-                Mesh = new SphereMesh { Radius = 0.9f },
+                Position = new Vector3(0, 1.45f, 0),
+                Mesh = new SphereMesh { Radius = 0.23f, Height = 0.4f, RadialSegments = 8, Rings = 4 },
             };
-            canopy.SetSurfaceOverrideMaterial(0, new StandardMaterial3D { AlbedoColor = new Color("386641") });
-            root.AddChild(canopy);
+            head.SetSurfaceOverrideMaterial(0, new StandardMaterial3D { AlbedoColor = new Color("f1d2a4"), Roughness = 0.9f });
+            root.AddChild(head);
+            var cap = new MeshInstance3D
+            {
+                Position = new Vector3(0, 1.63f, 0),
+                Mesh = new SphereMesh { Radius = 0.25f, Height = 0.2f, RadialSegments = 7, Rings = 3 },
+            };
+            cap.SetSurfaceOverrideMaterial(0, new StandardMaterial3D { AlbedoColor = TeamColor(entity.OwnerPlayerId), Roughness = 0.9f });
+            root.AddChild(cap);
+        }
+        if (entity.Kind is EntityKind.Swordsman or EntityKind.Captain)
+        {
+            var shield = new MeshInstance3D
+            {
+                Position = new Vector3(-0.4f, 0.82f, 0.08f),
+                RotationDegrees = new Vector3(90, 0, 0),
+                Mesh = new CylinderMesh { TopRadius = 0.28f, BottomRadius = 0.28f, Height = 0.12f, RadialSegments = 6 },
+            };
+            shield.SetSurfaceOverrideMaterial(0, new StandardMaterial3D { AlbedoColor = new Color("b7834e"), Roughness = 1 });
+            root.AddChild(shield);
+            var blade = new MeshInstance3D
+            {
+                Position = new Vector3(0.38f, 1.02f, 0.1f),
+                RotationDegrees = new Vector3(0, 0, -18),
+                Mesh = new BoxMesh { Size = new Vector3(0.09f, 0.72f, 0.08f) },
+            };
+            blade.SetSurfaceOverrideMaterial(0, new StandardMaterial3D { AlbedoColor = new Color("d9d9c7"), Metallic = 0.25f });
+            root.AddChild(blade);
+        }
+        else if (entity.Kind == EntityKind.Archer)
+        {
+            var bow = new MeshInstance3D
+            {
+                Position = new Vector3(0.38f, 1.0f, 0.08f),
+                RotationDegrees = new Vector3(90, 0, 0),
+                Mesh = new TorusMesh { InnerRadius = 0.13f, OuterRadius = 0.19f, RingSegments = 6, Rings = 10 },
+            };
+            bow.SetSurfaceOverrideMaterial(0, new StandardMaterial3D { AlbedoColor = new Color("805b3d"), Roughness = 1 });
+            root.AddChild(bow);
+        }
+        else if (isSiegeEngine)
+        {
+            foreach (var side in new[] { -1f, 1f })
+            {
+                var wheel = new MeshInstance3D
+                {
+                    Position = new Vector3(side * 0.38f, 0.28f, 0.24f),
+                    RotationDegrees = new Vector3(90, 0, 0),
+                    Mesh = new CylinderMesh { TopRadius = 0.28f, BottomRadius = 0.28f, Height = 0.12f, RadialSegments = 8 },
+                };
+                wheel.SetSurfaceOverrideMaterial(0, new StandardMaterial3D { AlbedoColor = new Color("805b3d"), Roughness = 1 });
+                root.AddChild(wheel);
+            }
+            var arm = new MeshInstance3D
+            {
+                Position = new Vector3(0, 0.9f, -0.02f),
+                RotationDegrees = new Vector3(0, 0, -28),
+                Mesh = new BoxMesh { Size = new Vector3(0.12f, 1.0f, 0.12f) },
+            };
+            arm.SetSurfaceOverrideMaterial(0, new StandardMaterial3D { AlbedoColor = new Color("a98254"), Roughness = 1 });
+            root.AddChild(arm);
+            var stone = new MeshInstance3D
+            {
+                Position = new Vector3(0, 1.22f, -0.07f),
+                Mesh = new SphereMesh { Radius = 0.24f, RadialSegments = 6, Rings = 3 },
+            };
+            stone.SetSurfaceOverrideMaterial(0, new StandardMaterial3D { AlbedoColor = new Color("a7a99d"), Roughness = 1 });
+            root.AddChild(stone);
+        }
+        if (isTree)
+        {
+            foreach (var (position, radius, canopyColor) in new[]
+            {
+                (new Vector3(0, 1.55f, 0), 0.78f, "629b58"),
+                (new Vector3(-0.2f, 2.0f, 0.05f), 0.58f, "79ad61"),
+                (new Vector3(0.22f, 1.88f, -0.12f), 0.52f, "548b4e"),
+            })
+            {
+                var canopy = new MeshInstance3D
+                {
+                    Position = position,
+                    Mesh = new SphereMesh { Radius = radius, RadialSegments = 7, Rings = 4 },
+                };
+                canopy.SetSurfaceOverrideMaterial(0, new StandardMaterial3D { AlbedoColor = new Color(canopyColor), Roughness = 1 });
+                root.AddChild(canopy);
+            }
+        }
+        if (isStone)
+        {
+            foreach (var (position, radius) in new[]
+            {
+                (new Vector3(-0.48f, 0.3f, 0.35f), 0.36f),
+                (new Vector3(0.45f, 0.24f, -0.3f), 0.3f),
+            })
+            {
+                var chip = new MeshInstance3D
+                {
+                    Position = position,
+                    RotationDegrees = new Vector3(8, 24, -12),
+                    Mesh = new SphereMesh { Radius = radius, Height = radius * 1.6f, RadialSegments = 6, Rings = 3 },
+                };
+                chip.SetSurfaceOverrideMaterial(0, new StandardMaterial3D { AlbedoColor = new Color("c1c0b3"), Roughness = 1 });
+                root.AddChild(chip);
+            }
         }
         if (building && !constructionSite)
         {
@@ -701,12 +965,52 @@ public partial class Main : Node
             };
             var roof = new MeshInstance3D
             {
-                Position = new Vector3(0, 1.9f, 0),
-                Mesh = new CylinderMesh { TopRadius = 0, BottomRadius = 1.45f, Height = 0.9f },
-                Scale = new Vector3(footprintWidth / 3f, 1, footprintHeight / 3f),
+                Position = new Vector3(0, bodyHeight + 0.36f, 0),
+                Mesh = new CylinderMesh
+                {
+                    TopRadius = 0.05f,
+                    BottomRadius = isTower ? 0.9f : 1.45f,
+                    Height = isTower ? 0.68f : 0.75f,
+                    RadialSegments = 6,
+                },
+                Scale = isTower ? Vector3.One : new Vector3(footprintWidth / 3f, 1, footprintHeight / 3f),
             };
             roof.SetSurfaceOverrideMaterial(0, new StandardMaterial3D { AlbedoColor = roofColor });
             root.AddChild(roof);
+            AddBuildingSilhouette(root, buildingKind, footprintWidth, footprintHeight, bodyHeight, isTower, isFortress);
+            var front = footprintHeight * 0.39f;
+            var door = new MeshInstance3D
+            {
+                Position = new Vector3(0, 0.33f, front),
+                Mesh = new BoxMesh { Size = new Vector3(0.32f, 0.62f, 0.08f) },
+            };
+            door.SetSurfaceOverrideMaterial(0, new StandardMaterial3D { AlbedoColor = new Color("805b3d"), Roughness = 1 });
+            root.AddChild(door);
+            foreach (var side in new[] { -1f, 1f })
+            {
+                var window = new MeshInstance3D
+                {
+                    Position = new Vector3(side * footprintWidth * 0.2f, 0.98f, front + 0.005f),
+                    Mesh = new BoxMesh { Size = new Vector3(0.24f, 0.22f, 0.045f) },
+                };
+                window.SetSurfaceOverrideMaterial(0, new StandardMaterial3D { AlbedoColor = new Color("8fc2c0"), Roughness = 0.7f });
+                root.AddChild(window);
+            }
+            AddTeamPennant(root, entity.OwnerPlayerId, new Vector3(0, bodyHeight + (isTower ? 1.15f : 1.0f), 0));
+        }
+        else if (constructionSite)
+        {
+            foreach (var angle in new[] { -0.5f, 0.5f })
+            {
+                var timber = new MeshInstance3D
+                {
+                    Position = new Vector3(0, 0.28f, 0),
+                    RotationDegrees = new Vector3(0, angle * 90f, 0),
+                    Mesh = new BoxMesh { Size = new Vector3(footprintWidth * 0.72f, 0.09f, 0.12f) },
+                };
+                timber.SetSurfaceOverrideMaterial(0, new StandardMaterial3D { AlbedoColor = new Color("a77b4e"), Roughness = 1 });
+                root.AddChild(timber);
+            }
         }
         var ring = new MeshInstance3D
         {
@@ -717,7 +1021,7 @@ public partial class Main : Node
         };
         ring.SetSurfaceOverrideMaterial(0, new StandardMaterial3D { AlbedoColor = new Color("f5d875"), Emission = new Color("8f6e2b") });
         root.AddChild(ring);
-        var healthBarPosition = new Vector3(0, building ? 2.65f : 2.45f, 0);
+        var healthBarPosition = new Vector3(0, building ? bodyHeight + 1.45f : 2.45f, 0);
         var healthBack = CreateBarMesh(new Color("2c201b"), healthBarPosition);
         var healthFill = CreateBarMesh(entity.OwnerPlayerId == LocalPlayerId ? new Color("79d16f") : new Color("df6258"),
             healthBarPosition);
@@ -732,6 +1036,147 @@ public partial class Main : Node
         cargo.SetSurfaceOverrideMaterial(0, new StandardMaterial3D { AlbedoColor = new Color("a96f3e") });
         root.AddChild(cargo);
         return new VisualParts(root, body, ring, healthBack, healthFill, cargo, centerOffset);
+    }
+
+    private static void AddTeamPennant(Node3D root, int ownerId, Vector3 position)
+    {
+        if (ownerId <= 0) return;
+        var color = TeamColor(ownerId);
+        var pole = new MeshInstance3D
+        {
+            Position = position + new Vector3(0, 0.24f, 0),
+            Mesh = new CylinderMesh { TopRadius = 0.025f, BottomRadius = 0.04f, Height = 0.48f, RadialSegments = 5 },
+        };
+        pole.SetSurfaceOverrideMaterial(0, new StandardMaterial3D { AlbedoColor = new Color("795638"), Roughness = 1 });
+        root.AddChild(pole);
+        var flag = new MeshInstance3D
+        {
+            Position = position + new Vector3(0.12f, 0.38f, 0),
+            Mesh = new BoxMesh { Size = new Vector3(0.24f, 0.16f, 0.035f) },
+        };
+        flag.SetSurfaceOverrideMaterial(0, new StandardMaterial3D { AlbedoColor = color, Emission = color * 0.1f });
+        root.AddChild(flag);
+    }
+
+    private static void AddBuildingSilhouette(
+        Node3D root, EntityKind kind, int width, int depth, float bodyHeight, bool tower, bool fortress)
+    {
+        if (tower)
+        {
+            for (var cornerX = -1; cornerX <= 1; cornerX += 2)
+            for (var cornerZ = -1; cornerZ <= 1; cornerZ += 2)
+            {
+                var merlon = new MeshInstance3D
+                {
+                    Position = new Vector3(cornerX * 0.31f, bodyHeight + 0.12f, cornerZ * 0.31f),
+                    Mesh = new BoxMesh { Size = new Vector3(0.2f, 0.24f, 0.2f) },
+                };
+                merlon.SetSurfaceOverrideMaterial(0, new StandardMaterial3D { AlbedoColor = new Color("d9c49b"), Roughness = 1 });
+                root.AddChild(merlon);
+            }
+        }
+
+        if (fortress)
+        {
+            for (var cornerX = -1; cornerX <= 1; cornerX += 2)
+            for (var cornerZ = -1; cornerZ <= 1; cornerZ += 2)
+            {
+                var x = cornerX * width * 0.29f;
+                var z = cornerZ * depth * 0.29f;
+                var turret = new MeshInstance3D
+                {
+                    Position = new Vector3(x, 1.8f, z),
+                    Mesh = new CylinderMesh { TopRadius = 0.25f, BottomRadius = 0.32f, Height = 2.0f, RadialSegments = 7 },
+                };
+                turret.SetSurfaceOverrideMaterial(0, new StandardMaterial3D { AlbedoColor = new Color("d9c49b"), Roughness = 1 });
+                root.AddChild(turret);
+                var cap = new MeshInstance3D
+                {
+                    Position = new Vector3(x, 2.9f, z),
+                    Mesh = new CylinderMesh { TopRadius = 0.02f, BottomRadius = 0.4f, Height = 0.55f, RadialSegments = 6 },
+                };
+                cap.SetSurfaceOverrideMaterial(0, new StandardMaterial3D { AlbedoColor = new Color("984e47"), Roughness = 1 });
+                root.AddChild(cap);
+            }
+            return;
+        }
+
+        if (kind == EntityKind.Mill)
+        {
+            var sailPosition = new Vector3(0, bodyHeight + 1.35f, depth * 0.34f);
+            foreach (var rotation in new[] { -45f, 45f })
+            {
+                var sail = new MeshInstance3D
+                {
+                    Position = sailPosition,
+                    RotationDegrees = new Vector3(0, 0, rotation),
+                    Mesh = new BoxMesh { Size = new Vector3(0.14f, 1.35f, 0.12f) },
+                };
+                sail.SetSurfaceOverrideMaterial(0, new StandardMaterial3D { AlbedoColor = new Color("e4d1a2"), Roughness = 1 });
+                root.AddChild(sail);
+            }
+            return;
+        }
+
+        if (kind == EntityKind.Storage)
+        {
+            for (var side = -1; side <= 1; side += 2)
+            {
+                var silo = new MeshInstance3D
+                {
+                    Position = new Vector3(side * 0.56f, 0.78f, -depth * 0.27f),
+                    Mesh = new CylinderMesh { TopRadius = 0.34f, BottomRadius = 0.4f, Height = 1.55f, RadialSegments = 8 },
+                };
+                silo.SetSurfaceOverrideMaterial(0, new StandardMaterial3D { AlbedoColor = new Color("bba579"), Roughness = 1 });
+                root.AddChild(silo);
+            }
+            return;
+        }
+
+        if (kind is EntityKind.GrainFarm or EntityKind.LivestockFarm)
+        {
+            var fieldColor = new Color(kind == EntityKind.GrainFarm ? "d9ae55" : "83a866");
+            for (var row = 0; row < 3; row++)
+            for (var column = -1; column <= 1; column++)
+            {
+                var crop = new MeshInstance3D
+                {
+                    Position = new Vector3(column * 0.3f, 0.26f, depth * 0.5f + row * 0.2f),
+                    Mesh = new CylinderMesh { TopRadius = 0.035f, BottomRadius = 0.075f, Height = 0.52f, RadialSegments = 5 },
+                };
+                crop.SetSurfaceOverrideMaterial(0, new StandardMaterial3D { AlbedoColor = fieldColor, Roughness = 1 });
+                root.AddChild(crop);
+            }
+            return;
+        }
+
+        if (kind is EntityKind.Sawmill or EntityKind.Woodcutter)
+        {
+            for (var row = 0; row < 3; row++)
+            {
+                var log = new MeshInstance3D
+                {
+                    Position = new Vector3(0, 0.22f + row * 0.15f, depth * 0.43f),
+                    RotationDegrees = new Vector3(0, 0, 90),
+                    Mesh = new CylinderMesh { TopRadius = 0.13f, BottomRadius = 0.13f, Height = width * 0.55f, RadialSegments = 7 },
+                };
+                log.SetSurfaceOverrideMaterial(0, new StandardMaterial3D { AlbedoColor = new Color("a4774d"), Roughness = 1 });
+                root.AddChild(log);
+            }
+            return;
+        }
+
+        if (kind is EntityKind.StoneMine or EntityKind.IronMine or EntityKind.CoalMine or EntityKind.GoldMine or
+            EntityKind.IronSmelter or EntityKind.GoldSmelter or EntityKind.ToolSmith or EntityKind.WeaponSmith)
+        {
+            var chimney = new MeshInstance3D
+            {
+                Position = new Vector3(width * 0.27f, bodyHeight + 0.35f, -depth * 0.25f),
+                Mesh = new CylinderMesh { TopRadius = 0.2f, BottomRadius = 0.28f, Height = 1.0f, RadialSegments = 7 },
+            };
+            chimney.SetSurfaceOverrideMaterial(0, new StandardMaterial3D { AlbedoColor = new Color("795c4c"), Roughness = 1 });
+            root.AddChild(chimney);
+        }
     }
 
     private static MeshInstance3D CreateBarMesh(Color color, Vector3 position)
@@ -812,7 +1257,7 @@ public partial class Main : Node
         };
         _placementPreviewMaterial = new StandardMaterial3D
         {
-            AlbedoColor = new Color("ed5555", 0.48f),
+            AlbedoColor = new Color("dc625b", 0.54f),
             Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
             ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
         };
@@ -846,8 +1291,8 @@ public partial class Main : Node
         if (_placementPreviewIsValid != valid)
         {
             _placementPreviewMaterial.AlbedoColor = valid
-                ? new Color("48d783", 0.42f)
-                : new Color("ed5555", 0.48f);
+                ? new Color("58bd78", 0.5f)
+                : new Color("dc625b", 0.54f);
             _placementPreviewIsValid = valid;
         }
     }
@@ -958,12 +1403,12 @@ public partial class Main : Node
                 else if (owner > 0) enemyTerritory++;
             }
             var color = entities.Any(entity => entity.OwnerPlayerId == LocalPlayerId) ||
-                        (localTerritory > 0 && localTerritory >= enemyTerritory) ? new Color("477ed0") :
-                entities.Any(entity => entity.OwnerPlayerId > 0) || enemyTerritory > 0 ? new Color("b94e48") :
+                        (localTerritory > 0 && localTerritory >= enemyTerritory) ? TeamColor(LocalPlayerId) :
+                entities.Any(entity => entity.OwnerPlayerId > 0) || enemyTerritory > 0 ? new Color("c65f58") :
                 entities.Any(entity => entity.Kind == EntityKind.StoneDeposit) ? new Color("aaa99a") :
-                entities.Any(entity => entity.Kind == EntityKind.Tree) ? new Color("66834c") :
-                _simulation.IsTerrainBlocked((x0 + x1) / 2, (y0 + y1) / 2) ? new Color("77766b") :
-                new Color("506b49");
+                entities.Any(entity => entity.Kind == EntityKind.Tree) ? new Color("719b5d") :
+                _simulation.IsTerrainBlocked((x0 + x1) / 2, (y0 + y1) / 2) ? new Color("8c9084") :
+                new Color("87aa6a");
             cell.AddThemeStyleboxOverride("normal", new StyleBoxFlat { BgColor = color });
         }
     }
@@ -1083,15 +1528,15 @@ public partial class Main : Node
         var panel = new PanelContainer { CustomMinimumSize = new Vector2(width, height) };
         var style = new StyleBoxFlat
         {
-            BgColor = new Color(0.08f, 0.12f, 0.1f, 0.94f),
-            BorderColor = new Color("8d7954"),
+            BgColor = new Color(0.12f, 0.16f, 0.13f, 0.96f),
+            BorderColor = new Color("c3a675"),
             ContentMarginLeft = 12,
             ContentMarginRight = 12,
             ContentMarginTop = 10,
             ContentMarginBottom = 10,
         };
         style.SetBorderWidthAll(1);
-        style.SetCornerRadiusAll(5);
+        style.SetCornerRadiusAll(10);
         panel.AddThemeStyleboxOverride("panel", style);
         return panel;
     }
@@ -1108,8 +1553,26 @@ public partial class Main : Node
     private static Button AddButton(Container parent, string text, Action action, int width = 0)
     {
         var button = new Button { Text = text, CustomMinimumSize = new Vector2(width, 36), SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+        button.AddThemeColorOverride("font_color", new Color("f1e4c4"));
+        button.AddThemeColorOverride("font_hover_color", Colors.White);
+        button.AddThemeStyleboxOverride("normal", ButtonStyle(new Color("3d4f3b"), new Color("9a9d72")));
+        button.AddThemeStyleboxOverride("hover", ButtonStyle(new Color("526947"), new Color("d2b778")));
+        button.AddThemeStyleboxOverride("pressed", ButtonStyle(new Color("2e402f"), new Color("e4c785")));
+        button.AddThemeStyleboxOverride("focus", ButtonStyle(new Color(0, 0, 0, 0), new Color("f0d99e")));
         button.Pressed += action;
         parent.AddChild(button);
         return button;
+    }
+
+    private static StyleBoxFlat ButtonStyle(Color background, Color border)
+    {
+        var style = new StyleBoxFlat { BgColor = background, BorderColor = border };
+        style.SetBorderWidthAll(1);
+        style.SetCornerRadiusAll(7);
+        style.ContentMarginLeft = 10;
+        style.ContentMarginRight = 10;
+        style.ContentMarginTop = 5;
+        style.ContentMarginBottom = 5;
+        return style;
     }
 }
