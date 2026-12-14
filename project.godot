@@ -1,0 +1,18 @@
+; Settlement RTS Godot project configuration
+; Generated project scaffold.
+
+[application]
+
+config/name="Settlement RTS"
+run/main_scene="res://client/scenes/Main.tscn"
+
+[dotnet]
+project/assembly_name="SettlementRTS"
+
+[input]
+camera_left={"deadzone":0.5,"events":[{"type":"InputEventKey","keycode":65},{"type":"InputEventKey","keycode":4194311}]}
+
+[rendering]
+
+renderer/rendering_method="gl_compatibility"
+renderer/rendering_method.mobile="gl_compatibility"

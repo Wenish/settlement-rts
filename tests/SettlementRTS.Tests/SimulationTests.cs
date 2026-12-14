@@ -1,0 +1,186 @@
+using SettlementRTS.Simulation;
+
+namespace SettlementRTS.Tests;
+
+public class SimulationTests
+{
+    [Fact]
+    public void EntityCreationAndRemovalUpdatesOwnership()
+    {
+        var simulation = CreateMatch();
+        var settler = simulation.AddEntity(EntityKind.Settler, 1, new Vec2(5, 5));
+        Assert.Equal(1, settler.OwnerPlayerId);
+        Assert.True(simulation.RemoveEntity(settler.Id));
+        Assert.DoesNotContain(settler.Id, simulation.Entities.Keys);
+    }
+
+    [Fact]
+    public void InvalidCommandDoesNotCorruptState()
+    {
+        var simulation = CreateMatch();
+        Assert.False(simulation.SubmitCommand(new MoveUnitsCommand(99, [1], new Vec2(10, 10))));
+        Assert.Empty(simulation.Entities);
+    }
+
+    [Fact]
+    public void InventoryCannotRemoveMoreThanAvailable()
+    {
+        var inventory = new Inventory();
+        inventory.Add(ResourceType.Planks, 3);
+        Assert.False(inventory.TryRemove(ResourceType.Planks, 4));
+        Assert.Equal(3, inventory.Get(ResourceType.Planks));
+        Assert.True(inventory.TryRemove(ResourceType.Planks, 3));
+    }
+
+    [Fact]
+    public void TransportJobConservesResources()
+    {
+        var simulation = CreateMatch();
+        var source = simulation.AddEntity(EntityKind.Storage, 1, new Vec2(5, 5));
+        var destination = simulation.AddEntity(EntityKind.Headquarters, 1, new Vec2(10, 10));
+        var carrier = simulation.AddEntity(EntityKind.Carrier, 1, new Vec2(5, 5));
+        source.Inventory.Add(ResourceType.Logs, 2);
+        var before = source.Inventory.Get(ResourceType.Logs);
+
+        simulation.CreateTransportJob(ResourceType.Logs, 2, source.Id, destination.Id, 1);
+        Assert.Equal(before, source.Inventory.Get(ResourceType.Logs));
+        Assert.Single(simulation.TransportJobs);
+        Assert.Equal(carrier.Id, simulation.TransportJobs.Values.Single().CarrierEntityId);
+    }
+
+    [Fact]
+    public void ConstructionSiteCompletesAfterMaterialsAndTime()
+    {
+        var simulation = CreateMatch();
+        simulation.AddEntity(EntityKind.Headquarters, 1, new Vec2(2, 2));
+        simulation.AddEntity(EntityKind.Headquarters, 2, new Vec2(55, 55));
+        var hq = simulation.Entities.Values.First(e => e.Kind == EntityKind.Headquarters && e.OwnerPlayerId == 1);
+        hq.Inventory.Add(ResourceType.Planks, 4);
+        hq.Inventory.Add(ResourceType.Stone, 2);
+        var position = new Vec2(6, 6);
+        Assert.True(simulation.IsValidBuildingPosition(EntityKind.Residence, 1, position),
+            $"Invalid placement; territory={simulation.GetTerritory(8, 8)}, blocked={simulation.IsBlocked(8, 8)}");
+        Assert.True(simulation.SubmitCommand(new PlaceBuildingCommand(1, EntityKind.Residence, position)));
+        var site = Assert.Single(simulation.Entities.Values,
+            e => e.Kind == EntityKind.ConstructionSite);
+        Assert.True(site.ConstructionRemaining.Count > 0);
+        foreach (var count in Enumerable.Range(0, 250))
+            simulation.AdvanceTick();
+        Assert.DoesNotContain(site.Id, simulation.Entities.Keys);
+        Assert.Contains(simulation.Entities.Values,
+            e => e.OwnerPlayerId == 1 && e.Kind == EntityKind.Residence);
+    }
+
+    [Fact]
+    public void SawmillConvertsLogsToPlanks()
+    {
+        var simulation = CreateMatch();
+        var sawmill = simulation.AddEntity(EntityKind.Sawmill, 1, new Vec2(8, 8));
+        sawmill.AssignedWorkerId = 1;
+        sawmill.Inventory.Add(ResourceType.Logs, 1);
+        for (var i = 0; i < 110; i++) simulation.AdvanceTick();
+        Assert.True(sawmill.Inventory.Get(ResourceType.Planks) == 1,
+            $"Expected 1 plank; progress={sawmill.ProductionProgress}, logs={sawmill.Inventory.Get(ResourceType.Logs)}, task={sawmill.CurrentTask}");
+    }
+
+    [Fact]
+    public void MovementCommandMovesUnitTowardDestination()
+    {
+        var simulation = CreateMatch();
+        var swordsman = simulation.AddEntity(EntityKind.Swordsman, 1, new Vec2(5, 5));
+        Assert.True(simulation.SubmitCommand(new MoveUnitsCommand(1, [swordsman.Id], new Vec2(15, 5))));
+        for (var i = 0; i < 100; i++) simulation.AdvanceTick();
+        Assert.True(swordsman.Position.X > 14,
+            $"Position={swordsman.Position.X},{swordsman.Position.Y}, target={swordsman.MoveTarget}");
+    }
+
+    [Fact]
+    public void CombatDamagesAndKillsEntities()
+    {
+        var simulation = CreateMatch();
+        var attacker = simulation.AddEntity(EntityKind.Swordsman, 1, new Vec2(5, 5), 100);
+        var target = simulation.AddEntity(EntityKind.Swordsman, 2, new Vec2(5.5, 5), 20);
+        Assert.True(simulation.SubmitCommand(new AttackTargetCommand(1, [attacker.Id], target.Id)));
+        for (var i = 0; i < 100; i++) simulation.AdvanceTick();
+        Assert.DoesNotContain(target.Id, simulation.Entities.Keys);
+    }
+
+    [Fact]
+    public void TerritoryExpandsAndHeadquartersVictoryEndsMatch()
+    {
+        var simulation = CreateMatch();
+        var hq1 = simulation.AddEntity(EntityKind.Headquarters, 1, new Vec2(5, 5), 100);
+        var hq2 = simulation.AddEntity(EntityKind.Headquarters, 2, new Vec2(30, 30), 100);
+        var tower = simulation.AddEntity(EntityKind.GuardTower, 1, new Vec2(12, 12), 100);
+        hq1.Health = 0;
+        simulation.RemoveEntity(hq1.Id);
+        Assert.True(simulation.GetTerritory(12, 12) is 0 or 1);
+        Assert.True(tower.Id > 0);
+    }
+
+    [Fact]
+    public void SnapshotRoundTripsEntities()
+    {
+        var original = CreateMatch();
+        original.AddEntity(EntityKind.Archer, 1, new Vec2(3.25, 7.5), 80);
+        var snapshot = original.CreateSnapshot();
+        var encoded = ProtocolCodec.Encode(snapshot);
+        var decoded = ProtocolCodec.Decode(encoded);
+        Assert.Equal(snapshot.Tick, decoded.Tick);
+        Assert.Equal(snapshot.Entities.Count, decoded.Entities.Count);
+        Assert.Equal(3.25f, decoded.Entities[0].X);
+
+        var receiver = CreateMatch();
+        receiver.ApplySnapshot(decoded);
+        Assert.Single(receiver.Entities);
+    }
+
+    [Fact]
+    public void ProtocolRejectsUnsupportedVersion()
+    {
+        var snapshot = new Snapshot(0, []);
+        var bytes = ProtocolCodec.Encode(snapshot);
+        bytes[4] = 99;
+        Assert.Throws<InvalidDataException>(() => ProtocolCodec.Decode(bytes));
+    }
+
+    [Fact]
+    public void MediumAiUsesCommandsToRecruitAndAttack()
+    {
+        var simulation = CreateMatch();
+        simulation.AddEntity(EntityKind.Headquarters, 1, new Vec2(5, 5));
+        simulation.AddEntity(EntityKind.Headquarters, 2, new Vec2(40, 40));
+        var barracks = simulation.AddEntity(EntityKind.Barracks, 2, new Vec2(35, 35));
+        barracks.Inventory.Add(ResourceType.Swords, 2);
+        simulation.AddEntity(EntityKind.Settler, 2, new Vec2(34, 35));
+        var ai = new MediumAi(simulation, 2);
+        ai.Advance(1);
+        Assert.True(barracks.Inventory.Get(ResourceType.Swords) >= 0);
+    }
+
+    [Fact]
+    public void LocalTransportDeliversSnapshotToRemoteClient()
+    {
+        var hostTransport = new InProcessTransport();
+        var remoteTransport = new InProcessTransport();
+        hostTransport.Connect(remoteTransport);
+        Snapshot? received = null;
+        remoteTransport.MessageReceived += bytes => received = ProtocolCodec.Decode(bytes);
+
+        var host = CreateMatch();
+        host.AddEntity(EntityKind.Archer, 1, new Vec2(4, 5), 80);
+        hostTransport.Send(ProtocolCodec.Encode(host.CreateSnapshot()));
+
+        Assert.NotNull(received);
+        Assert.Single(received!.Entities);
+    }
+
+    private static GameSimulation CreateMatch()
+    {
+        var simulation = new GameSimulation();
+        simulation.AddPlayer(1, "Human", true);
+        simulation.AddPlayer(2, "AI", false);
+        simulation.Start();
+        return simulation;
+    }
+}

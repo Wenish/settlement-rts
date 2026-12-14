@@ -1,0 +1,16 @@
+<Solution>
+  <Folder Name="/client/">
+    <Project Path="client/SettlementRTS.Client.csproj">
+      <BuildType Project="Debug" />
+    </Project>
+  </Folder>
+  <Folder Name="/src/">
+    <Project Path="src/SettlementRTS.Simulation/SettlementRTS.Simulation.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/SettlementRTS.Tests/SettlementRTS.Tests.csproj" />
+  </Folder>
+  <Project Path="SettlementRTS.csproj">
+    <BuildType Project="Debug" />
+  </Project>
+</Solution>
