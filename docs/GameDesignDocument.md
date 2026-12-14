@@ -5,7 +5,7 @@
 |---|---|
 | Project | Settlement RTS |
 | Studio | Voxel Core Lab GmbH |
-| Version | 0.4 |
+| Version | 0.5 |
 | Status | Initial Game Design |
 | Genre | Settlement Building / Real-Time Strategy |
 | Platform | PC |
@@ -1116,6 +1116,16 @@ Fähigkeiten einzusetzen.
 
 ## 10.3 Abilities
 
+Erste Version der Gebete (DD-005, Werte vorläufig):
+
+| Gebet | Kategorie | Wirkung | Mana | Abklingzeit |
+|---|---|---|---|---|
+| Heal | Heilung | Heilt Einheiten im Bereich um 40 Lebenspunkte | 10 | 20 s |
+| Blessing | Wirtschaft | Gebäude im Bereich produzieren 60 s lang 50 % schneller | 20 | 90 s |
+| Transmute | Rohstoffe | Verwandelt einen Steinvorrat im Bereich in Eisenerz | 25 | 120 s |
+| Growth | Umgebung | Bäume und Felder im Bereich wachsen sofort aus | 15 | 60 s |
+| Courage | Militär | Eigene Soldaten im Bereich verursachen 20 s lang 25 % mehr Schaden | 20 | 60 s |
+
 Mögliche Kategorien von Fähigkeiten:
 
 - Heilung von Einheiten
@@ -1224,6 +1234,10 @@ Weitere mögliche Siegbedingungen für spätere Versionen:
 - Time-based Victory
 
 ## 11.7 Match Results
+
+Der Ergebnis-Screen bietet „Play Again“ als Hauptaktion,
+vergibt jedem Spieler eine Auszeichnung und hebt neue
+persönliche Bestwerte hervor (DD-006).
 
 Nach dem Ende einer Partie wird eine
 Ergebnisübersicht angezeigt.
@@ -1740,6 +1754,9 @@ liegen in der Penpot-Datei `settlement-rts`.
 
 ## 17.1 Main Menu
 
+„Play“ startet sofort eine Partie gegen die KI mit den
+zuletzt verwendeten Einstellungen (DD-006).
+
 Vorgesehene Menüpunkte:
 
 - Play
@@ -1762,6 +1779,14 @@ Vorgesehene Menüpunkte:
 - Lobby Chat
 
 ## 17.3 Ingame HUD
+
+Aufbau (DD-004): Ressourcenleiste oben, Minimap unten links,
+Kontextpanel unten in der Mitte (Baumenü ohne Auswahl, sonst
+Auswahl-Infos und Befehle), Siedler-Übersicht unten rechts,
+Benachrichtigungen oben rechts. Wirtschaft und Militär öffnen
+als Fenster mit Tabs. Das Baumenü hat neun Kategorien
+(Housing, Wood, Stone, Food, Mining, Crafts, Military, Temple,
+Logistics) mit Zifferntasten 1–9.
 
 Das Ingame HUD unterstützt:
 
@@ -2555,7 +2580,7 @@ Prototypen getroffen werden.
 | Starting Resources | Open |
 | Map Sizes | Open |
 | Number of Release Maps | Open |
-| Religion System Scope | Open |
+| Religion System Scope | Provisional (DD-005) |
 | Naval Gameplay Scope | Open |
 | Trading System Scope | Open |
 | Multiplayer Reconnect | Open |
@@ -2630,3 +2655,4 @@ Dokumenten spezifiziert.
 | 0.2 | Added modern unit control, tactical gameplay, responsiveness requirements and descriptive working title |
 | 0.3 | Added prototype readability requirement (DD-001) |
 | 0.4 | Defined cute low-poly prototype direction and visible territory posts (DD-002) |
+| 0.5 | Defined UI style, in-game HUD layout, priest prayers and replay flow (DD-003 to DD-006) |
