@@ -10,10 +10,24 @@ The current architecture is host-authoritative. Remote players send commands to 
 
 ## Transports
 
-`InProcessTransport` provides deterministic local host/remote integration testing. A direct TCP transport and Steam Networking Sockets remain integration boundaries for later milestones. The simulation and protocol do not depend on either transport.
+`InProcessTransport` provides deterministic local host/remote integration testing.
+`TcpMatchListener` and `TcpMatchTransport` provide direct development connections without changing
+the host-authoritative session model. TCP uses a four-byte big-endian payload length followed by
+the existing protocol message; lengths are bounded and the message magic/version are checked
+before delivery. `SendAsync`, `ConnectAsync`, listener acceptance, cancellation, and disconnect
+notifications are available to a client/session adapter. The current menu does not wire TCP into a
+playable remote match yet.
 
 ## Steam
 
-Steam App ID 480 is the development default. A project-specific App ID must replace it for release. Lobbies must filter project metadata and protocol version. Steam identities must authenticate participants; command payload player IDs are not authentication.
+`SettlementRTS.Platform.Steam` is isolated from the pure simulation and has no Steam SDK/native
+dependency. `ISteamLobbyBackend` defines discovery, create/join/leave, ready/start, friend
+invitation, and invite acceptance. `SteamLobbyBoundary` supplies configurable metadata (development
+App ID 480 by default) and filters returned lobbies by App ID, protocol version, and capacity.
+`OfflineSteamLobbyBackend` reports unavailable platform actions; offline play does not initialize
+Steam or depend on credentials. A native adapter must authenticate Steam identities and bind them
+to host-assigned player IDs; command payload player IDs are not authentication.
 
-Real Steam networking is not claimed as verified in this environment.
+No native Steam adapter, Steam Networking Sockets transport, lobby UI workflow, or real Steam
+multiplayer is implemented or claimed as verified. TCP transport and lobby metadata tests use local
+loopback/fakes only.

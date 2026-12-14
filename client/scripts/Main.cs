@@ -68,8 +68,10 @@ public partial class Main : Node
         AddButton(content, "QUICK PLAY", () => StartMatch(MatchFactory.CreateHumanVsAi(_seed, _mapSize, _mapSize)));
         AddButton(content, "SKIRMISH SETUP", ShowSkirmishSetup);
         AddButton(content, "SETTINGS", ShowSettings);
-        AddButton(content, "DIRECT CONNECT — UNAVAILABLE", () => SetNotice("Direct connectivity is not implemented yet."));
-        AddButton(content, "STEAM — UNAVAILABLE", () => SetNotice("Steam integration is not implemented yet."));
+        AddButton(content, "NETWORK INTEGRATION STATUS", () =>
+            SetNotice("Development TCP transport is available at the transport boundary; game-session UI wiring is pending."));
+        AddButton(content, "STEAM LOBBIES — NATIVE RUNTIME REQUIRED", () =>
+            SetNotice("Steam lobby boundary is scaffolded (App ID 480); native Steam multiplayer is not implemented or verified."));
         AddButton(content, "QUIT", () => GetTree().Quit());
         var footer = AddLabel(content, "Offline skirmish is ready to play", 13, new Color("aab6ab"));
         footer.HorizontalAlignment = HorizontalAlignment.Center;

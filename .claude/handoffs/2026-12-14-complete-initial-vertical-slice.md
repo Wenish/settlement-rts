@@ -2,7 +2,7 @@
 
 Status: active
 Created: 2026-12-14 · Updated: 2026-12-14
-Next step: Implement WP-8 Steam and direct transport integration boundaries.
+Next step: Implement WP-9 documentation cleanup, platform/export verification, and release checks.
 
 ## Goal
 
@@ -154,12 +154,19 @@ Result:
 - Verification: 43 solution tests passed; client build passed; Godot headless build and scene launch passed.
 - Leftovers: Godot reports pre-existing missing export-preset option sections; remote snapshots are not yet delivered to this client.
 
-### WP-8 Steam and direct transport integration boundaries [ ]
+### WP-8 Steam and direct transport integration boundaries [x]
 Agent: task-worker
 Files: `src/SettlementRTS.Simulation/**`, `client/**`, docs
 Do: Implement available direct/Steam integration boundaries with offline fallback, lobby metadata, App ID 480, protocol version filtering, and honest verification status.
 Check: build/test; Steam functionality marked not tested where credentials/native dependencies are unavailable.
 Result:
+- Added length/version-bounded TCP transport/listener and loopback tests for framed delivery, protocol rejection, and disconnect.
+- Added isolated Steam lobby contracts for discovery/create/join/leave/ready/start/friend invitations/invite acceptance; metadata filters App ID (default 480), protocol, and capacity; offline backend requires no Steam SDK.
+- Updated client network status, Networking/Getting Started/Platform docs and verification matrix; native Steam multiplayer remains unimplemented/unverified.
+- Files: `src/SettlementRTS.Simulation/TcpMatchTransport.cs`, `src/SettlementRTS.Platform.Steam/**`, client project/status, networking docs, transport/lobby tests.
+- Verification: 48 solution tests passed; client build and Godot headless build/launch passed. Godot reports existing missing export-preset option sections.
+- Blockers/leftovers: native Steam SDK adapter and client-to-network-session UI wiring are not implemented; direct TCP is a transport boundary, not playable multiplayer.
+- Next step: WP-9 documentation cleanup, platform/export verification, and release checks.
 
 ### WP-9 Documentation, cleanup, verification, and release checks [ ]
 Depends on: all implementation WPs

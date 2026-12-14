@@ -20,6 +20,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\SettlementRTS.Simulation\SettlementRTS.Simulation.csproj" />
+    <ProjectReference Include="..\..\src\SettlementRTS.Platform.Steam\SettlementRTS.Platform.Steam.csproj" />
   </ItemGroup>
 
 </Project>

@@ -5,6 +5,7 @@
     </Project>
   </Folder>
   <Folder Name="/src/">
+    <Project Path="src/SettlementRTS.Platform.Steam/SettlementRTS.Platform.Steam.csproj" />
     <Project Path="src/SettlementRTS.Simulation/SettlementRTS.Simulation.csproj" />
   </Folder>
   <Folder Name="/tests/">
