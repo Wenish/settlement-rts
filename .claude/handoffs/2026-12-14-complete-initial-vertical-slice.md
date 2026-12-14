@@ -2,7 +2,7 @@
 
 Status: active
 Created: 2026-12-14 · Updated: 2026-12-14
-Next step: Implement WP-6 Godot main menu and skirmish UI.
+Next step: Implement WP-7 3D map, camera, and presentation synchronization.
 
 ## Goal
 
@@ -127,13 +127,18 @@ Result:
 - Verification: `DOTNET_CLI_UI_LANGUAGE=en dotnet test SettlementRTS.slnx --nologo -v q` — passed, 42 tests.
 - Leftovers: transport remains in-process only; no external network transport is included in WP-5.
 
-### WP-6 Godot main menu and skirmish UI [ ]
+### WP-6 Godot main menu and skirmish UI [x]
 Depends on: WP-4, WP-5
 Agent: task-worker
 Files: `client/**`, `project.godot`, `SettlementRTS.csproj`
-Do: Add main menu, Quick Play, match configuration, RTS HUD, selection panel, construction menu, minimap, pause/results, settings, and testing scenario launchers.
+Do: Add main menu, Quick Play, match configuration, RTS HUD, selection panel, construction menu, minimap, pause/results, settings, and testing scenario launchers. Direct-connect controls may be presentation-only until WP-8 provides the transport.
 Check: Godot headless launch/build and scene references.
 Result:
+- Added in-client main menu, Quick Play, skirmish options, settings, and explicit unavailable direct/Steam controls.
+- Added command-submitting skirmish HUD: resources/match info, construction placement, selection/actions, military orders, pause/results, and clickable minimap.
+- Files: `client/scripts/Main.cs`; existing `client/scenes/Main.tscn` remains the menu-entry controller scene.
+- Verification: client build succeeded; 42 solution tests passed; headless Godot editor build and menu launch succeeded without script/scene errors.
+- Leftovers: Godot editor reports missing export preset option sections from existing `export_presets.cfg`; export setup belongs to WP-9.
 
 ### WP-7 3D map, camera, and presentation synchronization [ ]
 Depends on: WP-3, WP-4
