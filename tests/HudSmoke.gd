@@ -69,6 +69,16 @@ func check(condition: bool, message: String) -> bool:
 	return condition
 
 
+func srgb_component(value: float) -> float:
+	return value / 12.92 if value <= 0.04045 else pow((value + 0.055) / 1.055, 2.4)
+
+
+func contrast_ratio(a: Color, b: Color) -> float:
+	var light_a := 0.2126 * srgb_component(a.r) + 0.7152 * srgb_component(a.g) + 0.0722 * srgb_component(a.b)
+	var light_b := 0.2126 * srgb_component(b.r) + 0.7152 * srgb_component(b.g) + 0.0722 * srgb_component(b.b)
+	return (max(light_a, light_b) + 0.05) / (min(light_a, light_b) + 0.05)
+
+
 func run_smoke() -> void:
 	var args := OS.get_cmdline_user_args()
 	root.size = Vector2i(int(args[0]), int(args[1])) if args.size() == 2 else Vector2i(1152, 648)
@@ -83,6 +93,10 @@ func run_smoke() -> void:
 	await process_frame
 	if not check(find_button(scene, "Start Game", true) != null and find_label(scene, "Seed") != null,
 			"Skirmish setup is unavailable"):
+		return
+	var seed_label := find_label(scene, "Seed")
+	if not check(contrast_ratio(seed_label.get_theme_color("font_color"), Color("f6e7c8")) >= 4.5,
+			"Skirmish labels are unreadable on parchment"):
 		return
 	var back := find_button(scene, "Back", true)
 	if not check(back != null, "Skirmish back button missing"):
@@ -239,6 +253,27 @@ func run_smoke() -> void:
 			return
 		button.pressed.emit()
 		await process_frame
+		match tab:
+			"Chains":
+				var chain_filter := find_button(scene, "Bread", true)
+				if not check(chain_filter != null and chain_filter.disabled,
+						"Unavailable chain filtering is not disabled"):
+					return
+			"Distribution":
+				if not check(find_label(scene, "Manual routing is unavailable") != null,
+						"Distribution availability is missing"):
+					return
+			"Tools":
+				var make_next := find_button(scene, "Make next")
+				if not check(find_label(scene, "Axe") != null and make_next != null and make_next.disabled,
+						"Tools view or unavailable controls are missing"):
+					return
+			"Workers":
+				if not check(find_label(scene, "Workforce") != null, "Workforce view missing"):
+					return
+			"Storage":
+				if not check(find_label(scene, "Headquarters") != null, "Live headquarters storage missing"):
+					return
 	press_key(KEY_ESCAPE)
 	await process_frame
 	if not check(find_button(scene, "Goods", true) == null, "Escape did not close economy"):
@@ -314,6 +349,11 @@ func run_smoke() -> void:
 	await process_frame
 	if not check(scene.find_child("MenuDesign_LiveSettingsOverlay", true, false) == null and
 			find_button(scene, "Back", true) != null, "Menu settings still belongs to the previous match"):
+		return
+	var resolution_label := find_label(scene, "Resolution")
+	if not check(resolution_label != null and
+			contrast_ratio(resolution_label.get_theme_color("font_color"), Color("f6e7c8")) >= 4.5,
+			"Settings labels are unreadable on parchment"):
 		return
 	back = find_button(scene, "Back", true)
 	click(back)

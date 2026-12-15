@@ -721,6 +721,31 @@ public partial class Main
             Size = new Vector2(width, height),
         };
         var scale = MenuDesign_ClampScale(root.GetViewportRect().Size);
+        var theme = new Theme();
+        theme.SetColor("font_color", "Label", new Color("463b2b"));
+        theme.SetFontSize("font_size", "Label", (int)(18 * scale));
+        theme.SetColor("font_color", "OptionButton", new Color("463b2b"));
+        theme.SetColor("font_hover_color", "OptionButton", new Color("463b2b"));
+        theme.SetColor("font_pressed_color", "OptionButton", new Color("463b2b"));
+        theme.SetColor("font_disabled_color", "OptionButton", new Color("897d69"));
+        theme.SetColor("font_color", "LineEdit", new Color("463b2b"));
+        theme.SetColor("font_uneditable_color", "LineEdit", new Color("897d69"));
+        theme.SetColor("font_placeholder_color", "LineEdit", new Color("897d69"));
+        var inputStyle = new StyleBoxFlat
+        {
+            BgColor = new Color("fff8ea"),
+            BorderColor = new Color("d4b47a"),
+            ContentMarginLeft = 8 * scale,
+            ContentMarginRight = 8 * scale,
+        };
+        inputStyle.SetBorderWidthAll(Math.Max(1, (int)(2 * scale)));
+        inputStyle.SetCornerRadiusAll((int)(7 * scale));
+        theme.SetStylebox("normal", "OptionButton", inputStyle);
+        theme.SetStylebox("hover", "OptionButton", inputStyle);
+        theme.SetStylebox("pressed", "OptionButton", inputStyle);
+        theme.SetStylebox("normal", "LineEdit", inputStyle);
+        theme.SetStylebox("focus", "LineEdit", inputStyle);
+        panel.Theme = theme;
         var style = new StyleBoxFlat
         {
             BgColor = new Color("f6e7c8"),

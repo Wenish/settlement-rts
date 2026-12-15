@@ -335,11 +335,12 @@ public partial class Main : Node
             .Take(6).ToArray();
         if (chainEntities.Length == 0)
         {
-            SetManagementText("No production chains are currently available.");
+            AddLabel(body, "No production chains are currently available.", 13, new Color("704b35"));
             return;
         }
-        foreach (var entity in chainEntities)
+        for (var i = 0; i < chainEntities.Length; i++)
         {
+            var entity = chainEntities[i];
             var def = BuildingDefinitions.All[entity.Kind];
             var card = new PanelContainer { CustomMinimumSize = new Vector2(150, 110) };
             var style = new StyleBoxFlat
@@ -361,7 +362,122 @@ public partial class Main : Node
             AddLabel(cardContent, $"{entity.AssignedWorkerIds.Count} assigned  {entity.ProductionProgress:P0}", 11,
                 entity.IsEnabled ? new Color("704b35") : new Color("c85b53")).HorizontalAlignment = HorizontalAlignment.Center;
             chain.AddChild(card);
+            if (i < chainEntities.Length - 1 &&
+                def.Recipes.SelectMany(recipe => recipe.Outputs.Keys)
+                    .Intersect(BuildingDefinitions.All[chainEntities[i + 1].Kind].Recipes
+                        .SelectMany(recipe => recipe.Inputs.Keys)).Any())
+            {
+                var arrow = AddLabel(chain, "➜", 22, new Color("b84e3d"));
+                arrow.SizeFlagsVertical = Control.SizeFlags.ShrinkCenter;
+                arrow.TooltipText = "The first recipe produces an input for the next.";
+            }
         }
+        var blocked = chainEntities.FirstOrDefault(entity => !entity.IsEnabled);
+        if (blocked is not null)
+        {
+            var callout = NewHudPanel(0, 52);
+            callout.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+            AddLabel(callout,
+                $"{DisplayEntityName(blocked)} is paused. Resume it from the selected building panel (P).",
+                12, new Color("c85b53"));
+            body.AddChild(callout);
+        }
+    }
+
+    private PanelContainer ManagementCard(string title, string detail, Color accent, float height = 76)
+    {
+        var card = NewHudPanel(0, height);
+        card.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+        var content = new VBoxContainer();
+        content.AddThemeConstantOverride("separation", 3);
+        card.AddChild(content);
+        AddLabel(content, title, 14, new Color("463b2b"));
+        AddLabel(content, detail, 11, accent);
+        return card;
+    }
+
+    private void BuildDistribution(Entity[] owned, Dictionary<ResourceType, int> goods)
+    {
+        ClearManagementBody();
+        if (ManagementBodyContainer() is not { } body) return;
+        AddLabel(body, "Distribution", 18, new Color("704b35"));
+        AddLabel(body, "Transport jobs are automatic. Manual routing is unavailable.", 11, new Color("8a7560"));
+        foreach (var building in owned.Where(entity => BuildingDefinitions.All.ContainsKey(entity.Kind))
+                     .Where(entity => BuildingDefinitions.All[entity.Kind].Recipes.Count > 0).Take(8))
+        {
+            var recipe = BuildingDefinitions.All[building.Kind].Recipes[0];
+            var input = recipe.Inputs.Count > 0 ? (ResourceType?)recipe.Inputs.Keys.First() : null;
+            var inputStatus = input.HasValue
+                ? $"{input.Value}  ·  {goods.GetValueOrDefault(input.Value)} available"
+                : "No input";
+            var row = ManagementCard(DisplayEntityName(building),
+                $"{inputStatus}  ·  share unavailable",
+                new Color("655744"));
+            body.AddChild(row);
+        }
+        if (!body.GetChildren().OfType<PanelContainer>().Any())
+            AddLabel(body, "No consuming buildings are currently available.", 13, new Color("704b35"));
+    }
+
+    private void BuildTools(Dictionary<ResourceType, int> goods)
+    {
+        ClearManagementBody();
+        if (ManagementBodyContainer() is not { } body) return;
+        AddLabel(body, "Tools and weapons", 18, new Color("704b35"));
+        AddLabel(body, "Stock is live; production queues and weapon ratios are not implemented.", 11, new Color("8a7560"));
+        foreach (var tool in new[] { ResourceType.Axe, ResourceType.Pickaxe, ResourceType.Scythe,
+                     ResourceType.FishingRod, ResourceType.Hammer, ResourceType.Shovel })
+        {
+            var professions = BuildingDefinitions.All.Values
+                .Where(definition => definition.Recipes.Any(recipe => recipe.RequiredTool == tool))
+                .Select(definition => definition.WorkerProfession.ToString()).Distinct().ToArray();
+            var card = ManagementCard(tool.ToString(), $"Stock  {goods.GetValueOrDefault(tool)}   ·   Needed by {(
+                professions.Length == 0 ? "—" : string.Join(", ", professions))}", new Color("704b35"), 62);
+            var row = new HBoxContainer();
+            row.AddChild(card);
+            var next = AddButton(row, "Make next  −  +", () => SetNotice("Tool production controls are unavailable."), 0);
+            next.Disabled = true;
+            next.CustomMinimumSize = new Vector2(160, 0);
+            next.SizeFlagsHorizontal = Control.SizeFlags.ShrinkEnd;
+            next.AddThemeStyleboxOverride("disabled", ButtonStyle(new Color("e7ddc9"), new Color("c8bda5")));
+            next.AddThemeColorOverride("font_disabled_color", new Color("897d69"));
+            body.AddChild(row);
+        }
+        var ratio = ManagementCard("Weapon ratio", $"Swords  {goods.GetValueOrDefault(ResourceType.Swords)}   ·   Bows  {goods.GetValueOrDefault(ResourceType.Bows)}",
+            new Color("704b35"), 62);
+        body.AddChild(ratio);
+    }
+
+    private void BuildWorkers(Entity[] owned)
+    {
+        ClearManagementBody();
+        if (ManagementBodyContainer() is not { } body) return;
+        var player = _simulation!.Players.GetValueOrDefault(LocalPlayerId);
+        AddLabel(body, "Workforce", 18, new Color("704b35"));
+        AddLabel(body, $"Free settlers  {player?.FreePopulationCount ?? 0} / {player?.PopulationCount ?? 0}", 13, new Color("463b2b"));
+        var professions = owned.Where(entity => UnitDefinitions.All.ContainsKey(entity.Kind) && entity.Profession != Profession.None)
+            .GroupBy(entity => entity.Profession).OrderBy(group => group.Key.ToString());
+        foreach (var group in professions)
+            body.AddChild(ManagementCard(group.Key.ToString(), $"Current  {group.Count()}",
+                new Color("704b35"), 58));
+        AddLabel(body, "Assign workers at buildings; carriers are assigned to transport jobs automatically. Fixed quotas are unavailable.",
+            11, new Color("8a7560"));
+    }
+
+    private void BuildStorage(Entity[] owned)
+    {
+        ClearManagementBody();
+        if (ManagementBodyContainer() is not { } body) return;
+        AddLabel(body, "Storage", 18, new Color("704b35"));
+        AddLabel(body, "Storehouse selector and preference controls are unavailable. Amounts are live.", 11, new Color("8a7560"));
+        foreach (var store in owned.Where(entity => entity.Kind is EntityKind.Storage or EntityKind.Headquarters))
+        {
+            var card = ManagementCard($"{DisplayEntityName(store)}  #{store.Id}", FormatGoods(store.Inventory.Amounts),
+                new Color("704b35"), 82);
+            body.AddChild(card);
+        }
+        if (!body.GetChildren().OfType<PanelContainer>().Any())
+            AddLabel(body, "No storehouses are owned.", 13, new Color("704b35"));
     }
 
     private void BuildMilitaryForces(Entity[] forces)
@@ -384,18 +500,29 @@ public partial class Main : Node
 
         var recruit = MilitaryColumn("Recruit");
         columns.AddChild(recruit);
-        AddLabel(recruit, "Recruitment", 14, new Color("704b35"));
-        AddLabel(recruit, "Select a Barracks to recruit Swordsmen or Archers.", 12, new Color("655744"));
-        var disabledRecruit = AddButton(recruit, "Recruit controls unavailable here", () =>
-            SetNotice("Recruitment is available only through a selected Barracks."), 0);
-        disabledRecruit.Disabled = true;
+        foreach (var kind in new[] { EntityKind.Swordsman, EntityKind.Archer })
+        {
+            var definition = UnitDefinitions.All[kind];
+            var costs = string.Join("  ", definition.RecruitmentCosts.Select(pair => $"{pair.Value} {pair.Key}"));
+            var card = ManagementCard(definition.DisplayName, $"Cost  {costs}   ·   queue unavailable",
+                new Color("704b35"), 66);
+            recruit.AddChild(card);
+            var stepper = AddButton(recruit, "−   —   +", () => SetNotice("Recruitment is available only through a selected Barracks."), 0);
+            stepper.Disabled = true;
+        }
+        AddLabel(recruit, "Select a Barracks for live recruitment controls.", 11, new Color("8a7560"));
 
         var towers = MilitaryColumn("Towers");
         columns.AddChild(towers);
         foreach (var tower in _simulation!.Entities.Values.Where(entity => entity.OwnerPlayerId == LocalPlayerId &&
                      entity.Kind is EntityKind.SmallTower or EntityKind.LargeTower or EntityKind.Castle).OrderBy(entity => entity.Id))
-            AddLabel(towers, $"{DisplayEntityName(tower)}  {tower.Health}/{tower.MaxHealth}", 12, new Color("463b2b"));
-        if (!towers.GetChildren().OfType<Label>().Any()) AddLabel(towers, "No towers", 12, new Color("655744"));
+        {
+            var status = tower.Health < tower.MaxHealth ? "  ·  damaged" : "  ·  undamaged";
+            towers.AddChild(ManagementCard(DisplayEntityName(tower),
+                $"{tower.Health}/{tower.MaxHealth} HP{status}", tower.Health < tower.MaxHealth * 0.5
+                    ? new Color("c85b53") : new Color("704b35"), 62));
+        }
+        if (!towers.GetChildren().OfType<PanelContainer>().Any()) AddLabel(towers, "No towers", 12, new Color("655744"));
     }
 
     private VBoxContainer MilitaryColumn(string title)
@@ -988,29 +1115,16 @@ public partial class Main : Node
                 BuildChains(owned);
                 break;
             case 2:
-                SetManagementText("Resource distribution settings are not implemented.\nTransport jobs are created automatically; no manual routing control is available.");
+                BuildDistribution(owned, goods);
                 break;
             case 3:
-                SetManagementText("Tools and equipment in the settlement\n\n" +
-                    FormatGoods(goods.Where(pair => pair.Key is ResourceType.Axe or ResourceType.Pickaxe or ResourceType.Scythe or
-                        ResourceType.FishingRod or ResourceType.Hammer or ResourceType.Shovel or ResourceType.Tools or
-                        ResourceType.Swords or ResourceType.Bows or ResourceType.MilitaryEquipment)
-                        .ToDictionary(pair => pair.Key, pair => pair.Value)));
+                BuildTools(goods);
                 break;
             case 4:
-                var player = _simulation.Players.GetValueOrDefault(LocalPlayerId);
-                var workers = owned.Where(entity => UnitDefinitions.All.ContainsKey(entity.Kind))
-                    .GroupBy(entity => entity.Profession).OrderBy(group => group.Key)
-                    .Select(group => $"{group.Key}: {group.Count()}");
-                SetManagementText($"Population: {player?.PopulationCount ?? 0}\nFree settlers: {player?.FreePopulationCount ?? 0}\n\n" +
-                    string.Join("\n", workers) +
-                    "\n\nAssign workers from a selected workplace. Automatic workforce balancing is not available.");
+                BuildWorkers(owned);
                 break;
             default:
-                SetManagementText("Storage inventories\n\n" + string.Join("\n", owned.Where(entity =>
-                        entity.Kind == EntityKind.Storage || entity.Kind == EntityKind.Headquarters)
-                    .Select(entity => $"{DisplayEntityName(entity)} #{entity.Id}: {FormatGoods(entity.Inventory.Amounts)}")) +
-                    "\n\nStorage configuration controls are not implemented.");
+                BuildStorage(owned);
                 break;
         }
     }

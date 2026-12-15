@@ -2,7 +2,7 @@
 
 Status: active
 Created: 2026-12-15 · Updated: 2026-12-15
-Next step: Execute WP-9 for the remaining economy and military tabs, then compare and integrate their rendered states in WP-8.
+Next step: Execute WP-10 for selected-building, construction and unit panels, then integrate and verify all screens in WP-8.
 
 ## Goal
 
@@ -170,12 +170,27 @@ Result:
 - Fixed Start Game anchoring and compilation; actual clicks now start a second match at 1152×648, 1280×720 and 1920×1080. Added category mouse/key, pause, economy table fit, and headquarters action checks. Solution tests 48/48, client/root builds and all three smoke runs passed.
 - Rendered the menu, HUD and goods table and corrected menu logo overlap, notification card dimensions, management-window position, six-row fit and construction Close-button width. Additional goods remain accessible by scrolling; stock, notices and available buildings reflect real state rather than reference sample values.
 - Still open: H08–H13 management tabs and H03–H06 selected-state presentation must be compared and refined, along with remaining pre-game states; see WP-9.
+- Rendered skirmish, multiplayer, lobby and settings screens and corrected previously white-on-parchment labels and controls; added 4.5:1 contrast assertions. Rendered all economy tabs and added tests for their live content and unavailable controls.
 
-### WP-9 Match economy and military tab layouts [ ]
+### WP-9 Match economy and military tab layouts [~]
 Agent: task-worker
 Files: `client/scripts/Main.cs`, HUD-specific assets, and this handoff. Do not edit pre-game files or tests.
 Do: Compare the actual H08–H13 screen exports and the existing Economy Chains/Distribution/Tools/Workers/Storage and Military tabs. Replace plain placeholder layouts with reference-shaped tables, cards and controls using live simulation data where available. Clearly disable and label unsupported operations and show unavailable metrics as placeholders, not invented counts. Keep correct scrolling, tab switching and simulation command ownership; do not make unsupported functions appear active. Reuse HUD icons and styles, preserve the H07 six-row fit and other existing interactions.
 Check: Client/root build, plus appropriate headless and rendered checks if feasible. Record exactly what is implemented and any missing functionality under this WP.
+Result:
+- [~] Replaced plain Distribution, Tools, Workers and Storage text with reference-shaped live cards, tool stock/profession rows, workforce panels and storage inventory cards; unsupported controls are disabled or explicitly labeled.
+- Reworked Chains into connected production nodes with live worker/progress state and a paused-chain alert callout; preserved Goods live stock grid.
+- Reworked Military Forces into three reference columns with live troop counts, disabled recruitment steppers/costs, and tower health cards; existing Buildings tab remains live.
+- Files: `client/scripts/Main.cs`, this WP-9 Result.
+- Verification: solution tests 48/48 passed; client build passed; Godot headless launch passed; `git diff --check` passed.
+- Leftover: rendered comparison against H08-H13 exports was not available in headless verification; unsupported distribution, tool production, workforce quotas, storage preferences and recruitment remain unavailable.
+- Integration corrected invalid duplicate child insertion, avoided misidentifying Logs as no input, showed only actual recipe connections and damage rather than invented attack state, and rendered H08–H12 without Godot errors.
+
+### WP-10 Match selected-state HUD panels [ ]
+Agent: task-worker
+Files: `client/scripts/Main.cs`, HUD-specific assets, and this handoff. Do not edit pre-game files or tests.
+Do: Compare H03–H06 with the current selected building, construction site, army, and individual unit panels. Make their layout, hierarchy, icons, health/progress displays and command controls resemble the supplied screens as closely as possible while displaying only authoritative live data. Preserve existing actions and keyboard shortcuts, clearly disable unavailable actions, and do not invent commands, capabilities or values. Keep bottom panels responsive, selection and control groups functional, and only submit simulation commands for gameplay changes.
+Check: Client/root builds and focused selection checks; document exact verification and any unavailable states in this WP.
 Result:
 
 ## Decisions
