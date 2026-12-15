@@ -1,6 +1,7 @@
 using Godot;
 using SettlementRTS.Simulation;
 using System;
+using System.Collections.Generic;
 
 public partial class Main
 {
@@ -19,19 +20,19 @@ public partial class Main
         {
             Text = "Settlement",
             HorizontalAlignment = HorizontalAlignment.Left,
-            Position = new Vector2(108 * scale, 103 * scale),
+            Position = new Vector2(125 * scale, 115 * scale),
             Modulate = new Color(0.35f, 0.23f, 0.13f, 0.55f),
         };
-        logoShadow.AddThemeFontSizeOverride("font_size", (int)(128 * scale));
+        logoShadow.AddThemeFontSizeOverride("font_size", (int)(112 * scale));
         if (_titleFont is not null) logoShadow.AddThemeFontOverride("font", _titleFont);
         root.AddChild(logoShadow);
         var logo = new Label
         {
             Text = "Settlement",
             HorizontalAlignment = HorizontalAlignment.Left,
-            Position = new Vector2(100 * scale, 95 * scale),
+            Position = new Vector2(120 * scale, 110 * scale),
         };
-        logo.AddThemeFontSizeOverride("font_size", (int)(128 * scale));
+        logo.AddThemeFontSizeOverride("font_size", (int)(112 * scale));
         logo.AddThemeColorOverride("font_color", new Color("fff8ea"));
         logo.AddThemeColorOverride("font_outline_color", new Color("5a3a22"));
         logo.AddThemeConstantOverride("outline_size", (int)(6 * scale));
@@ -40,7 +41,7 @@ public partial class Main
 
         var menu = new VBoxContainer
         {
-            Position = new Vector2(100 * scale, 316 * scale),
+            Position = new Vector2(120 * scale, 380 * scale),
         };
         menu.AddThemeConstantOverride("separation", (int)(16 * scale));
         menu.CustomMinimumSize = new Vector2(460 * scale, 0);
@@ -264,7 +265,6 @@ public partial class Main
         ClearScreen();
         var root = NewScreen();
         MenuDesign_AddLandscape(root);
-        MenuDesign_DimBackground(root);
 
         var viewport = root.GetViewportRect().Size;
         var scale = MenuDesign_ClampScale(viewport);
@@ -488,8 +488,6 @@ public partial class Main
 
         var start = MenuDesign_CreateButton("Start Game", true);
         start.CustomMinimumSize = new Vector2(250 * scale, 64 * scale);
-        start.AnchorRight = 1;
-        start.AnchorTop = 1;
         start.Position = new Vector2(viewport.X * 0.895f - 286 * scale, viewport.Y * 0.778f - 100 * scale);
         start.Pressed += () =>
         {
@@ -574,7 +572,9 @@ public partial class Main
         resolution.AddItem("1920 x 1080");
         resolution.AddItem("1280 x 720");
         resolution.AddItem("1152 x 648");
-        resolution.Selected = 1;
+        var currentSize = DisplayServer.WindowGetSize();
+        resolution.Selected = currentSize.X >= 1900 && currentSize.Y >= 1000 ? 0
+            : currentSize.X <= 1152 && currentSize.Y <= 648 ? 2 : 1;
         MenuDesign_AddSettingsRow(content, "Resolution", resolution);
 
         var window = new OptionButton();
@@ -715,24 +715,29 @@ public partial class Main
 
     private static Control MenuDesign_AddPanel(Control root, float width, float height)
     {
-        var panel = new Control { CustomMinimumSize = new Vector2(width, height) };
+        var panel = new Control
+        {
+            CustomMinimumSize = new Vector2(width, height),
+            Size = new Vector2(width, height),
+        };
+        var scale = MenuDesign_ClampScale(root.GetViewportRect().Size);
         var style = new StyleBoxFlat
         {
             BgColor = new Color("f6e7c8"),
             BorderColor = new Color("b48a4e"),
-            BorderWidthTop = 4,
-            BorderWidthBottom = 4,
-            BorderWidthLeft = 4,
-            BorderWidthRight = 4,
+            BorderWidthTop = (int)(4 * scale),
+            BorderWidthBottom = (int)(4 * scale),
+            BorderWidthLeft = (int)(4 * scale),
+            BorderWidthRight = (int)(4 * scale),
             ShadowColor = new Color(0.16f, 0.11f, 0.07f, 0.35f),
-            ShadowSize = 18,
-            ShadowOffset = new Vector2(0, 10),
-            ContentMarginLeft = 10,
-            ContentMarginRight = 10,
-            ContentMarginTop = 10,
-            ContentMarginBottom = 10,
+            ShadowSize = (int)(18 * scale),
+            ShadowOffset = new Vector2(0, 10 * scale),
+            ContentMarginLeft = 10 * scale,
+            ContentMarginRight = 10 * scale,
+            ContentMarginTop = 10 * scale,
+            ContentMarginBottom = 10 * scale,
         };
-        style.SetCornerRadiusAll(22);
+        style.SetCornerRadiusAll((int)(22 * scale));
         var background = new PanelContainer
         {
             MouseFilter = Control.MouseFilterEnum.Ignore,
@@ -740,19 +745,54 @@ public partial class Main
         background.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
         background.AddThemeStyleboxOverride("panel", style);
         panel.AddChild(background);
+
+        var innerStyle = new StyleBoxFlat
+        {
+            BgColor = new Color(0, 0, 0, 0),
+            BorderColor = new Color("d9be86"),
+            BorderWidthTop = (int)(2 * scale),
+            BorderWidthBottom = (int)(2 * scale),
+            BorderWidthLeft = (int)(2 * scale),
+            BorderWidthRight = (int)(2 * scale),
+        };
+        innerStyle.SetCornerRadiusAll((int)(14 * scale));
+        var innerFrame = new PanelContainer
+        {
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+        };
+        innerFrame.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
+        innerFrame.OffsetLeft = 10 * scale;
+        innerFrame.OffsetTop = 10 * scale;
+        innerFrame.OffsetRight = -10 * scale;
+        innerFrame.OffsetBottom = -10 * scale;
+        innerFrame.AddThemeStyleboxOverride("panel", innerStyle);
+        panel.AddChild(innerFrame);
+
         root.AddChild(panel);
         return panel;
     }
 
     private static void MenuDesign_AddRibbon(Control panel, string title)
     {
+        var scale = MenuDesign_ClampScale(panel.GetViewportRect().Size);
+        var width = 360 * scale;
+        var height = 64 * scale;
+        var tails = new MenuDesign_RibbonCanvas
+        {
+            Position = new Vector2(panel.CustomMinimumSize.X * 0.5f - width * 0.5f, -28 * scale),
+            CustomMinimumSize = new Vector2(width, height),
+            Size = new Vector2(width, height),
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+        };
+        panel.AddChild(tails);
         var ribbon = new PanelContainer
         {
-            Position = new Vector2(panel.CustomMinimumSize.X * 0.5f - 160, -28),
-            CustomMinimumSize = new Vector2(320, 52),
+            Position = new Vector2(panel.CustomMinimumSize.X * 0.5f - 150 * scale, -28 * scale),
+            CustomMinimumSize = new Vector2(300 * scale, 52 * scale),
+            Size = new Vector2(300 * scale, 52 * scale),
         };
         var style = new StyleBoxFlat { BgColor = new Color("c8553d") };
-        style.SetCornerRadiusAll(4);
+        style.SetCornerRadiusAll((int)(3 * scale));
         ribbon.AddThemeStyleboxOverride("panel", style);
         var label = new Label
         {
@@ -760,7 +800,7 @@ public partial class Main
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center,
         };
-        label.AddThemeFontSizeOverride("font_size", 32);
+        label.AddThemeFontSizeOverride("font_size", (int)(32 * scale));
         label.AddThemeColorOverride("font_color", new Color("fff8ea"));
         if (_titleFont is not null) label.AddThemeFontOverride("font", _titleFont);
         ribbon.AddChild(label);
@@ -770,9 +810,25 @@ public partial class Main
     private static void MenuDesign_AddBackButton(Control root, Action action)
     {
         var button = MenuDesign_CreateButton("Back", false);
-        button.CustomMinimumSize = new Vector2(150, 56);
-        button.Position = new Vector2(48, 48);
-        button.Modulate = new Color(0.92f, 0.92f, 0.92f);
+        var scale = MenuDesign_ClampScale(root.GetViewportRect().Size);
+        button.CustomMinimumSize = new Vector2(150 * scale, 56 * scale);
+        button.Size = button.CustomMinimumSize;
+        button.Position = new Vector2(60 * scale, 48 * scale);
+        var ghost = new StyleBoxFlat
+        {
+            BgColor = new Color(0, 0, 0, 0),
+            BorderColor = new Color(1, 0.97f, 0.9f, 0.70f),
+            BorderWidthTop = (int)(2 * scale),
+            BorderWidthBottom = (int)(2 * scale),
+            BorderWidthLeft = (int)(2 * scale),
+            BorderWidthRight = (int)(2 * scale),
+        };
+        ghost.SetCornerRadiusAll((int)(16 * scale));
+        button.AddThemeStyleboxOverride("normal", ghost);
+        button.AddThemeStyleboxOverride("hover", ghost);
+        button.AddThemeStyleboxOverride("pressed", ghost);
+        button.AddThemeColorOverride("font_color", new Color("fff8ea"));
+        button.AddThemeFontSizeOverride("font_size", (int)(22 * scale));
         button.Pressed += action;
         root.AddChild(button);
     }
@@ -787,6 +843,7 @@ public partial class Main
 
     private static Button MenuDesign_CreateButton(string text, bool primary)
     {
+        var scale = MenuDesign_GetActiveScale();
         var button = new Button
         {
             Text = text,
@@ -796,32 +853,33 @@ public partial class Main
         {
             BgColor = primary ? new Color("c8553d") : new Color("fff8ea"),
             BorderColor = primary ? new Color("9e3b28") : new Color("d9be86"),
-            BorderWidthBottom = 6,
-            BorderWidthLeft = 2,
-            BorderWidthRight = 2,
-            BorderWidthTop = 2,
+            BorderWidthBottom = (int)(6 * scale),
+            BorderWidthLeft = (int)(2 * scale),
+            BorderWidthRight = (int)(2 * scale),
+            BorderWidthTop = (int)(2 * scale),
         };
-        normal.SetCornerRadiusAll(16);
+        normal.SetCornerRadiusAll((int)(16 * scale));
         button.AddThemeStyleboxOverride("normal", normal);
         var disabled = new StyleBoxFlat
         {
             BgColor = new Color("d8cdb8"),
             BorderColor = new Color("bfb29b"),
-            BorderWidthBottom = 6,
+            BorderWidthBottom = (int)(6 * scale),
         };
-        disabled.SetCornerRadiusAll(16);
+        disabled.SetCornerRadiusAll((int)(16 * scale));
         button.AddThemeStyleboxOverride("disabled", disabled);
         button.AddThemeColorOverride("font_color", primary ? new Color("fff8ea") : new Color("3b2a1e"));
         button.AddThemeColorOverride("font_disabled_color", new Color("9c8e7c"));
-        button.AddThemeFontSizeOverride("font_size", 26);
+        button.AddThemeFontSizeOverride("font_size", (int)(26 * scale));
         button.AddThemeConstantOverride("outline_size", 1);
         return button;
     }
 
     private static void MenuDesign_AddSectionTitle(Container container, string title)
     {
+        var scale = MenuDesign_GetActiveScale();
         var label = new Label { Text = title };
-        label.AddThemeFontSizeOverride("font_size", 26);
+        label.AddThemeFontSizeOverride("font_size", (int)(26 * scale));
         label.AddThemeColorOverride("font_color", new Color("3b2a1e"));
         if (_titleFont is not null) label.AddThemeFontOverride("font", _titleFont);
         container.AddChild(label);
@@ -829,21 +887,22 @@ public partial class Main
 
     private static PanelContainer MenuDesign_AddMapCard(Container container, string name, int players)
     {
-        var card = new PanelContainer { CustomMinimumSize = new Vector2(420, 280) };
+        var scale = MenuDesign_GetActiveScale();
+        var card = new PanelContainer { CustomMinimumSize = new Vector2(420 * scale, 280 * scale) };
         var style = new StyleBoxFlat
         {
             BgColor = new Color("fff8ea"),
             BorderColor = new Color("d9be86"),
         };
-        style.SetBorderWidthAll(2);
-        style.SetCornerRadiusAll(18);
+        style.SetBorderWidthAll((int)(2 * scale));
+        style.SetCornerRadiusAll((int)(18 * scale));
         card.AddThemeStyleboxOverride("panel", style);
         var content = new VBoxContainer();
         card.AddChild(content);
 
-        var map = new PanelContainer { CustomMinimumSize = new Vector2(390, 190) };
+        var map = new PanelContainer { CustomMinimumSize = new Vector2(390 * scale, 190 * scale) };
         var mapStyle = new StyleBoxFlat { BgColor = new Color("8cc063") };
-        mapStyle.SetCornerRadiusAll(16);
+        mapStyle.SetCornerRadiusAll((int)(16 * scale));
         map.AddThemeStyleboxOverride("panel", mapStyle);
         content.AddChild(map);
         content.AddChild(new Label { Text = name });
@@ -854,53 +913,63 @@ public partial class Main
 
     private static void MenuDesign_AddDropdownRow(Container container, string labelText, OptionButton dropdown)
     {
+        var scale = MenuDesign_GetActiveScale();
         container.AddChild(new Label { Text = labelText });
-        dropdown.CustomMinimumSize = new Vector2(420, 52);
+        dropdown.CustomMinimumSize = new Vector2(420 * scale, 52 * scale);
         var dropdownStyle = new StyleBoxFlat
         {
             BgColor = new Color("fff8ea"),
             BorderColor = new Color("d4b47a"),
         };
-        dropdownStyle.SetBorderWidthAll(2);
+        dropdownStyle.SetBorderWidthAll((int)(2 * scale));
         dropdown.AddThemeStyleboxOverride("normal", dropdownStyle);
         container.AddChild(dropdown);
     }
 
     private static void MenuDesign_AddSettingsRow(Container container, string labelText, OptionButton dropdown)
     {
-        var row = new HBoxContainer { CustomMinimumSize = new Vector2(1000, 52) };
+        var scale = MenuDesign_GetActiveScale();
+        var row = new HBoxContainer { CustomMinimumSize = new Vector2(1000 * scale, 52 * scale) };
         row.AddChild(new Label
         {
             Text = labelText,
-            CustomMinimumSize = new Vector2(400, 52),
+            CustomMinimumSize = new Vector2(400 * scale, 52 * scale),
             VerticalAlignment = VerticalAlignment.Center,
         });
-        dropdown.CustomMinimumSize = new Vector2(320, 52);
+        dropdown.CustomMinimumSize = new Vector2(320 * scale, 52 * scale);
         row.AddChild(dropdown);
         container.AddChild(row);
+    }
+
+    private static float MenuDesign_GetActiveScale()
+    {
+        if (Engine.GetMainLoop() is SceneTree tree)
+            return MenuDesign_ClampScale(tree.Root.GetVisibleRect().Size);
+        return 1f;
     }
 
     private static void MenuDesign_ShowUnavailable(Control root, string title, string detail)
     {
         var overlay = new ColorRect { Color = new Color(0.16f, 0.11f, 0.07f, 0.55f) }.WithMenuDesignAnchors();
         root.AddChild(overlay);
-        var panel = MenuDesign_AddPanel(root, 720, 320);
-        panel.Position = new Vector2((root.GetViewportRect().Size.X - 720) * 0.5f,
-            (root.GetViewportRect().Size.Y - 320) * 0.5f);
+        var scale = MenuDesign_ClampScale(root.GetViewportRect().Size);
+        var panel = MenuDesign_AddPanel(root, 720 * scale, 320 * scale);
+        panel.Position = new Vector2((root.GetViewportRect().Size.X - 720 * scale) * 0.5f,
+            (root.GetViewportRect().Size.Y - 320 * scale) * 0.5f);
         MenuDesign_AddRibbon(panel, title);
         var content = new VBoxContainer
         {
-            Position = new Vector2(60, 80),
-            CustomMinimumSize = new Vector2(600, 180),
+            Position = new Vector2(60 * scale, 80 * scale),
+            CustomMinimumSize = new Vector2(600 * scale, 180 * scale),
         };
         content.AddChild(new Label
         {
             Text = detail,
             HorizontalAlignment = HorizontalAlignment.Center,
-            CustomMinimumSize = new Vector2(600, 60),
+            CustomMinimumSize = new Vector2(600 * scale, 60 * scale),
         });
         var close = MenuDesign_CreateButton("Back", false);
-        close.CustomMinimumSize = new Vector2(200, 64);
+        close.CustomMinimumSize = new Vector2(200 * scale, 64 * scale);
         close.Pressed += () => overlay.QueueFree();
         content.AddChild(close);
         panel.AddChild(content);
@@ -910,20 +979,47 @@ public partial class Main
     {
         MenuDesign_DimBackground(root);
         var viewport = root.GetViewportRect().Size;
-        var panel = MenuDesign_AddPanel(root, 900, 500);
-        panel.Position = new Vector2((viewport.X - 900) * 0.5f, (viewport.Y - 500) * 0.5f);
+        var scale = MenuDesign_ClampScale(viewport);
+        var panel = MenuDesign_AddPanel(root, 900 * scale, 500 * scale);
+        panel.Position = new Vector2((viewport.X - 900 * scale) * 0.5f,
+            (viewport.Y - 500 * scale) * 0.5f);
         MenuDesign_AddRibbon(panel, "Credits");
         var content = new VBoxContainer
         {
-            Position = new Vector2(100, 90),
-            CustomMinimumSize = new Vector2(700, 320),
+            Position = new Vector2(100 * scale, 76 * scale),
+            CustomMinimumSize = new Vector2(700 * scale, 330 * scale),
             Alignment = BoxContainer.AlignmentMode.Center,
         };
-        content.AddChild(new Label { Text = "Game Design\nWenish", HorizontalAlignment = HorizontalAlignment.Center });
-        content.AddChild(new Label { Text = "Programming\nWenish", HorizontalAlignment = HorizontalAlignment.Center });
-        content.AddChild(new Label { Text = "Thanks to\nOur playtesters", HorizontalAlignment = HorizontalAlignment.Center });
+        content.AddThemeConstantOverride("separation", (int)(14 * scale));
+        foreach (var (role, name) in new[]
+        {
+            ("Game Design", "Wenish"),
+            ("Programming", "Wenish"),
+            ("Thanks to", "Our playtesters"),
+        })
+        {
+            var credit = new VBoxContainer();
+            credit.AddThemeConstantOverride("separation", (int)(2 * scale));
+            var roleLabel = new Label
+            {
+                Text = role,
+                HorizontalAlignment = HorizontalAlignment.Center,
+            };
+            roleLabel.AddThemeFontSizeOverride("font_size", (int)(18 * scale));
+            roleLabel.AddThemeColorOverride("font_color", new Color("c8553d"));
+            credit.AddChild(roleLabel);
+            var nameLabel = new Label
+            {
+                Text = name,
+                HorizontalAlignment = HorizontalAlignment.Center,
+            };
+            nameLabel.AddThemeFontSizeOverride("font_size", (int)(30 * scale));
+            if (_titleFont is not null) nameLabel.AddThemeFontOverride("font", _titleFont);
+            credit.AddChild(nameLabel);
+            content.AddChild(credit);
+        }
         var back = MenuDesign_CreateButton("Back", false);
-        back.CustomMinimumSize = new Vector2(150, 56);
+        back.CustomMinimumSize = new Vector2(150 * scale, 56 * scale);
         back.Pressed += () => ShowDesignedMainMenu();
         content.AddChild(back);
         panel.AddChild(content);
@@ -933,29 +1029,30 @@ public partial class Main
     {
         var overlay = new ColorRect { Color = new Color(0.16f, 0.11f, 0.07f, 0.55f) }.WithMenuDesignAnchors();
         root.AddChild(overlay);
-        var panel = MenuDesign_AddPanel(root, 640, 300);
-        panel.Position = new Vector2((root.GetViewportRect().Size.X - 640) * 0.5f,
-            (root.GetViewportRect().Size.Y - 300) * 0.5f);
+        var scale = MenuDesign_ClampScale(root.GetViewportRect().Size);
+        var panel = MenuDesign_AddPanel(root, 640 * scale, 300 * scale);
+        panel.Position = new Vector2((root.GetViewportRect().Size.X - 640 * scale) * 0.5f,
+            (root.GetViewportRect().Size.Y - 300 * scale) * 0.5f);
         MenuDesign_AddRibbon(panel, "Leave?");
         var content = new HBoxContainer
         {
-            Position = new Vector2(70, 190),
+            Position = new Vector2(70 * scale, 190 * scale),
         };
-        content.AddThemeConstantOverride("separation", 20);
+        content.AddThemeConstantOverride("separation", (int)(20 * scale));
         var stay = MenuDesign_CreateButton("Stay", false);
-        stay.CustomMinimumSize = new Vector2(220, 64);
+        stay.CustomMinimumSize = new Vector2(220 * scale, 64 * scale);
         stay.Pressed += () => { panel.QueueFree(); overlay.QueueFree(); };
         content.AddChild(stay);
         var exit = MenuDesign_CreateButton("Exit", true);
-        exit.CustomMinimumSize = new Vector2(220, 64);
+        exit.CustomMinimumSize = new Vector2(220 * scale, 64 * scale);
         exit.Pressed += () => root.GetTree().Quit();
         content.AddChild(exit);
         panel.AddChild(content);
         panel.AddChild(new Label
         {
             Text = "Your settlers will miss you.",
-            Position = new Vector2(60, 110),
-            CustomMinimumSize = new Vector2(520, 40),
+            Position = new Vector2(60 * scale, 110 * scale),
+            CustomMinimumSize = new Vector2(520 * scale, 40 * scale),
             HorizontalAlignment = HorizontalAlignment.Center,
         });
     }
@@ -968,39 +1065,55 @@ internal sealed partial class MenuDesign_LandscapeCanvas : Control
         var sx = Size.X / 1920f;
         var sy = Size.Y / 1080f;
         Vector2 P(float x, float y) => new(x * sx, y * sy);
-        Rect2 R(float x, float y, float w, float h) => new(P(x, y), new Vector2(w * sx, h * sy));
+        const int skyBands = 144;
+        var topSky = new Color("7ec4ec");
+        var middleSky = new Color("d8f0fa");
+        var lowSky = new Color("fff1d2");
+        for (var band = 0; band < skyBands; band++)
+        {
+            var top = band / (float)skyBands;
+            var bottom = (band + 1) / (float)skyBands;
+            Color SkyAt(float t) => t < 0.48f
+                ? topSky.Lerp(middleSky, t / 0.48f)
+                : middleSky.Lerp(lowSky, (t - 0.48f) / 0.52f);
+            DrawRect(new Rect2(0, top * Size.Y, Size.X, (bottom - top) * Size.Y + 1),
+                SkyAt((top + bottom) * 0.5f));
+        }
 
-        DrawRect(R(0, 0, 1920, 1080), new Color("9fd3f0"));
-        DrawRect(R(0, 360, 1920, 720), new Color("d8f0fa"));
-        DrawRect(R(0, 520, 1920, 560), new Color("fff1d2"));
-
-        DrawCircle(P(1310, 150), 64 * MathF.Min(sx, sy), new Color("f2c230"));
+        DrawCircle(P(1572, 180), 76 * MathF.Min(sx, sy), new Color("ffe28a"));
 
         MenuDesign_DrawCloud(P(820, 80), 1.05f * sx, sy);
         MenuDesign_DrawCloud(P(1040, 205), 0.75f * sx, sy);
-        MenuDesign_DrawCloud(P(205, 150), 0.70f * sx, sy);
+        MenuDesign_DrawLandform(new Color("8cc063"),
+            new Vector2(0, 690), new Vector2(330, 605), new Vector2(700, 655),
+            new Vector2(980, 745), new Vector2(1260, 600), new Vector2(1580, 548),
+            new Vector2(1920, 575));
+        MenuDesign_DrawLandform(new Color("7da85a"),
+            new Vector2(0, 825), new Vector2(310, 750), new Vector2(690, 765),
+            new Vector2(1050, 900), new Vector2(1420, 820), new Vector2(1750, 735),
+            new Vector2(1920, 742));
+        MenuDesign_DrawLandform(new Color("719f4f"),
+            new Vector2(0, 830), new Vector2(400, 770), new Vector2(780, 815),
+            new Vector2(1120, 910), new Vector2(1510, 850), new Vector2(1920, 790));
+        MenuDesign_DrawLandform(new Color("5e9a43"),
+            new Vector2(950, 1080), new Vector2(1250, 980), new Vector2(1510, 855),
+            new Vector2(1740, 820), new Vector2(1920, 830));
 
-        MenuDesign_DrawHill(P(330, 760), 980 * sx, 430 * sy, new Color("8cc063"));
-        MenuDesign_DrawHill(P(1180, 920), 1020 * sx, 470 * sy, new Color("8cc063"));
-        MenuDesign_DrawHill(P(860, 1040), 1180 * sx, 470 * sy, new Color("7da85a"));
-        MenuDesign_DrawHill(P(1580, 1160), 1050 * sx, 500 * sy, new Color("5e9a43"));
-        MenuDesign_DrawHill(P(540, 1190), 1260 * sx, 390 * sy, new Color("719f4f"));
+        MenuDesign_DrawTemple(P(1332, 468), sx, sy);
 
-        MenuDesign_DrawTemple(P(1208, 390), sx, sy);
+        MenuDesign_DrawHouse(P(762, 834), sx, sy);
+        MenuDesign_DrawHouse(P(875, 880), sx, sy);
+        MenuDesign_DrawHouse(P(1000, 832), sx, sy);
+        MenuDesign_DrawHouse(P(1530, 880), sx, sy);
 
-        MenuDesign_DrawHouse(P(670, 694), sx, sy);
-        MenuDesign_DrawHouse(P(730, 739), sx, sy);
-        MenuDesign_DrawHouse(P(834, 700), sx, sy);
-        MenuDesign_DrawHouse(P(1310, 730), sx, sy);
-
-        MenuDesign_DrawTree(P(72, 640), sx, sy, 34);
-        MenuDesign_DrawTree(P(150, 700), sx, sy, 28);
-        MenuDesign_DrawTree(P(590, 650), sx, sy, 26);
-        MenuDesign_DrawTree(P(940, 625), sx, sy, 36);
-        MenuDesign_DrawTree(P(1005, 660), sx, sy, 26);
-        MenuDesign_DrawTree(P(1430, 650), sx, sy, 34);
-        MenuDesign_DrawTree(P(1510, 690), sx, sy, 28);
-        MenuDesign_DrawTree(P(1740, 660), sx, sy, 38);
+        MenuDesign_DrawTree(P(102, 842), sx, sy, 34);
+        MenuDesign_DrawTree(P(192, 855), sx, sy, 28);
+        MenuDesign_DrawTree(P(710, 836), sx, sy, 26);
+        MenuDesign_DrawTree(P(1135, 818), sx, sy, 36);
+        MenuDesign_DrawTree(P(1206, 842), sx, sy, 26);
+        MenuDesign_DrawTree(P(1716, 830), sx, sy, 34);
+        MenuDesign_DrawTree(P(1812, 860), sx, sy, 28);
+        MenuDesign_DrawTree(P(1880, 836), sx, sy, 38);
     }
 
     private void MenuDesign_DrawCloud(Vector2 center, float sx, float sy)
@@ -1012,10 +1125,30 @@ internal sealed partial class MenuDesign_LandscapeCanvas : Control
         DrawRect(new Rect2(center.X - 70 * sx, center.Y - 4 * sy, 140 * sx, 30 * sy), new Color("fff8ea"));
     }
 
-    private void MenuDesign_DrawHill(Vector2 center, float rx, float ry, Color color)
+    private void MenuDesign_DrawLandform(Color color, params Vector2[] anchors)
     {
-        DrawEllipse(center, rx, ry, color);
-        DrawRect(new Rect2(center.X - rx, center.Y, rx * 2f, Size.Y - center.Y), color);
+        var curve = new List<Vector2>();
+        for (var segment = 0; segment < anchors.Length - 1; segment++)
+        {
+            var p0 = P(anchors[Math.Max(0, segment - 1)].X, anchors[Math.Max(0, segment - 1)].Y);
+            var p1 = P(anchors[segment].X, anchors[segment].Y);
+            var p2 = P(anchors[segment + 1].X, anchors[segment + 1].Y);
+            var p3 = P(anchors[Math.Min(anchors.Length - 1, segment + 2)].X,
+                anchors[Math.Min(anchors.Length - 1, segment + 2)].Y);
+            for (var step = 0; step < 16; step++)
+            {
+                var t = step / 16f;
+                var t2 = t * t;
+                var t3 = t2 * t;
+                curve.Add((p1 * 2f + (-p0 + p2) * t
+                    + (p0 * 2f - p1 * 5f + p2 * 4f - p3) * t2
+                    + (-p0 + p1 * 3f - p2 * 3f + p3) * t3) * 0.5f);
+            }
+        }
+        curve.Add(P(anchors[^1].X, anchors[^1].Y));
+        curve.Add(P(anchors[^1].X, 1080));
+        curve.Add(P(anchors[0].X, 1080));
+        DrawColoredPolygon(curve.ToArray(), color);
     }
 
     private void MenuDesign_DrawTemple(Vector2 topLeft, float sx, float sy)
@@ -1059,6 +1192,34 @@ internal sealed partial class MenuDesign_LandscapeCanvas : Control
     private Vector2 P(float x, float y) => new(x * Size.X / 1920f, y * Size.Y / 1080f);
     private Rect2 R(float x, float y, float w, float h) =>
         new(P(x, y), new Vector2(w * Size.X / 1920f, h * Size.Y / 1080f));
+}
+
+internal sealed partial class MenuDesign_RibbonCanvas : Control
+{
+    public override void _Draw()
+    {
+        var sx = Size.X / 360f;
+        var sy = Size.Y / 64f;
+        Vector2 P(float x, float y) => new(x * sx, y * sy);
+        var tail = new Color("9e3b28");
+        var fold = new Color("7a2c1c");
+        DrawColoredPolygon(new[]
+        {
+            P(0, 8), P(52, 8), P(52, 56), P(0, 56), P(20, 32),
+        }, tail);
+        DrawColoredPolygon(new[]
+        {
+            P(308, 8), P(360, 8), P(340, 32), P(360, 56), P(308, 56),
+        }, tail);
+        DrawColoredPolygon(new[]
+        {
+            P(30, 8), P(56, 8), P(56, 40), P(30, 56), P(44, 32),
+        }, fold);
+        DrawColoredPolygon(new[]
+        {
+            P(304, 8), P(330, 8), P(330, 56), P(316, 32), P(330, 40),
+        }, fold);
+    }
 }
 
 internal static class MenuDesignControlExtensions

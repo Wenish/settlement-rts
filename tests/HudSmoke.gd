@@ -26,15 +26,25 @@ func find_label(node: Node, text: String) -> Label:
 	return null
 
 
-func press_key(keycode: Key) -> void:
+func find_category(node: Node, name: String) -> Button:
+	if node is Button and node.is_visible_in_tree() and node.tooltip_text.begins_with(name + " ("):
+		return node
+	for child in node.get_children():
+		var found := find_category(child, name)
+		if found != null:
+			return found
+	return null
+
+
+func press_key(keycode: Key, ctrl := false) -> void:
 	var event := InputEventKey.new()
 	event.keycode = keycode
 	event.pressed = true
+	event.ctrl_pressed = ctrl
 	root.push_input(event)
 
 
-func click(control: Control) -> void:
-	var position := control.get_global_rect().get_center()
+func click_at(position: Vector2) -> void:
 	var motion := InputEventMouseMotion.new()
 	motion.position = position
 	motion.global_position = position
@@ -46,6 +56,10 @@ func click(control: Control) -> void:
 		event.global_position = position
 		event.pressed = pressed
 		root.push_input(event)
+
+
+func click(control: Control) -> void:
+	click_at(control.get_global_rect().get_center())
 
 
 func check(condition: bool, message: String) -> bool:
@@ -75,6 +89,28 @@ func run_smoke() -> void:
 		return
 	click(back)
 	await process_frame
+	var multiplayer := find_button(scene, "Multiplayer", true)
+	if not check(multiplayer != null, "Multiplayer entry missing"):
+		return
+	click(multiplayer)
+	await process_frame
+	var join_code := find_button(scene, "Join by Code", true)
+	var browse := find_button(scene, "Browse Lobbies", true)
+	if not check(join_code != null and join_code.disabled and browse != null,
+			"Unavailable multiplayer operations are not identified"):
+		return
+	click(browse)
+	await process_frame
+	var browser_back := find_button(scene, "Back", true)
+	if not check(browser_back != null, "Lobby browser did not open"):
+		return
+	click(browser_back)
+	await process_frame
+	back = find_button(scene, "Back", true)
+	if not check(back != null, "Multiplayer back button missing"):
+		return
+	click(back)
+	await process_frame
 	var play := find_button(scene, "Play", true)
 	if not check(play != null, "Quick play button missing"):
 		return
@@ -95,6 +131,27 @@ func run_smoke() -> void:
 				"Resource count is invisible or wraps"):
 			return
 	var camera: Camera3D = scene.get_node("World/RTSCamera")
+	click_at(camera.unproject_position(Vector3(6, 0, 6)))
+	await process_frame
+	if not check(find_label(scene, "Headquarters") != null, "Clicking the headquarters did not show selection"):
+		return
+	if not check(find_button(scene, "Pause [P]", true) == null,
+			"Headquarters incorrectly offers production pause"):
+		return
+	press_key(KEY_1, true)
+	var build := find_button(scene, "Build", true)
+	if not check(build != null, "Build menu button missing"):
+		return
+	click(build)
+	await process_frame
+	if not check(find_category(scene, "Housing") != null, "Build button did not clear the selection"):
+		return
+	press_key(KEY_1)
+	await process_frame
+	if not check(find_label(scene, "Headquarters") != null, "Control group did not restore the selection"):
+		return
+	click(build)
+	await process_frame
 	var map_label := find_label(scene, "Map")
 	if not check(map_label != null, "Map panel missing"):
 		return
@@ -102,25 +159,37 @@ func run_smoke() -> void:
 	var minimap_cell := find_button(map_panel, "", true)
 	if not check(minimap_cell != null, "Minimap cell missing"):
 		return
+	var minimap_grid: Control = minimap_cell.get_parent()
+	if not check(minimap_grid.size.x >= map_panel.size.x * 0.8 and
+			minimap_grid.size.y >= map_panel.size.y * 0.7, "Minimap does not fill its panel"):
+		return
 	var previous_camera := camera.position
 	click(minimap_cell)
 	if not check(camera.position != previous_camera, "Minimap did not move the camera"):
 		return
 	for category in ["Housing", "Wood", "Stone", "Food", "Mining", "Crafts", "Military", "Temple", "Logistics"]:
-		if not check(find_button(scene, category) != null, "Missing category: " + category):
+		if not check(find_category(scene, category) != null, "Missing category: " + category):
 			return
 
+	click(find_category(scene, "Food"))
+	await process_frame
+	if not check(find_label(scene, "Grain Farm") != null, "Clicking the food category failed"):
+		return
+	press_key(KEY_Q)
+	await process_frame
+	if not check(find_label(scene, "Small Residence") != null, "Housing category hotkey failed"):
+		return
 	press_key(KEY_R)
 	await process_frame
 	await process_frame
 	var last_choice := find_label(scene, "Slaughterhouse")
 	if not check(find_label(scene, "Grain Farm") != null and last_choice != null, "Food category hotkey failed"):
 		return
-	var construction := find_label(scene, "Construction")
+	var food_category := find_category(scene, "Food")
 	var settlers_label := find_label(scene, "Settlers")
-	if not check(construction != null and settlers_label != null, "HUD panels missing"):
+	if not check(food_category != null and settlers_label != null, "HUD panels missing"):
 		return
-	var build_panel: Control = construction.get_parent().get_parent()
+	var build_panel: Control = food_category.get_parent().get_parent().get_parent()
 	var settlers_panel: Control = settlers_label.get_parent().get_parent()
 	if not check(map_panel.get_global_rect().end.x <= build_panel.get_global_rect().position.x and
 			build_panel.get_global_rect().end.x <= settlers_panel.get_global_rect().position.x and
@@ -145,6 +214,16 @@ func run_smoke() -> void:
 	if not check(find_label(scene, "Fish") != null and find_label(scene, "Coal") != null,
 			"Economy omitted zero-stock featured goods"):
 		return
+	var bread := find_label(scene, "Bread")
+	if not check(bread != null, "Economy featured rows missing"):
+		return
+	var bread_card: Control = bread.get_parent().get_parent()
+	var economy_scroll: Control = bread_card.get_parent().get_parent().get_parent().get_parent()
+	if bread_card.get_global_rect().end.y > economy_scroll.get_global_rect().end.y + 1:
+		print("Economy geometry: card=", bread_card.get_global_rect(), " scroll=", economy_scroll.get_global_rect())
+	if not check(bread_card.get_global_rect().end.y <= economy_scroll.get_global_rect().end.y + 1,
+			"Economy featured rows are clipped"):
+		return
 	var goods_tab := find_button(scene, "Goods", true)
 	var chains_tab := find_button(scene, "Chains", true)
 	var inactive_color: Color = (chains_tab.get_theme_stylebox("normal") as StyleBoxFlat).bg_color
@@ -164,6 +243,12 @@ func run_smoke() -> void:
 	await process_frame
 	if not check(find_button(scene, "Goods", true) == null, "Escape did not close economy"):
 		return
+	press_key(KEY_F1)
+	await process_frame
+	if not check(find_button(scene, "Goods", true) != null, "F1 did not open economy"):
+		return
+	press_key(KEY_ESCAPE)
+	await process_frame
 
 	var military := find_button(scene, "Military F2", true)
 	if not check(military != null, "Military window button missing"):
@@ -194,6 +279,10 @@ func run_smoke() -> void:
 	var settings := find_button(scene, "SETTINGS", true)
 	if not check(settings != null, "Pause settings button missing"):
 		return
+	var paused_time := match_label.text
+	await create_timer(1.1).timeout
+	if not check(match_label.text == paused_time, "Match time advanced while paused"):
+		return
 	click(settings)
 	await process_frame
 	var settings_overlay := scene.find_child("MenuDesign_LiveSettingsOverlay", true, false)
@@ -210,6 +299,43 @@ func run_smoke() -> void:
 	click(resume)
 	await process_frame
 	if not check(find_button(scene, "RESUME", true) == null, "Resume did not close pause"):
+		return
+	press_key(KEY_ESCAPE)
+	await process_frame
+	var leave := find_button(scene, "LEAVE GAME", true)
+	if not check(leave != null, "Leave game button missing"):
+		return
+	click(leave)
+	await process_frame
+	var menu_settings := find_button(scene, "Settings", true)
+	if not check(menu_settings != null, "Leaving the match did not open the main menu"):
+		return
+	click(menu_settings)
+	await process_frame
+	if not check(scene.find_child("MenuDesign_LiveSettingsOverlay", true, false) == null and
+			find_button(scene, "Back", true) != null, "Menu settings still belongs to the previous match"):
+		return
+	back = find_button(scene, "Back", true)
+	click(back)
+	await process_frame
+	singleplayer = find_button(scene, "Singleplayer", true)
+	if not check(singleplayer != null, "Cannot return to singleplayer setup"):
+		return
+	click(singleplayer)
+	await process_frame
+	var start := find_button(scene, "Start Game", true)
+	if not check(start != null, "Singleplayer start button missing"):
+		return
+	click(start)
+	for i in range(5):
+		await process_frame
+	var second_camera := scene.get_node_or_null("World/RTSCamera")
+	var second_construction := find_category(scene, "Housing")
+	if second_camera == null or second_construction == null:
+		print("Second-match diagnostics: children=", scene.get_children(), " start=",
+				start.get_global_rect() if is_instance_valid(start) else "freed",
+				" construction=", second_construction)
+	if not check(second_camera != null and second_construction != null, "Starting a second match failed"):
 		return
 	print("HUD smoke passed at ", root.size)
 	quit(0)

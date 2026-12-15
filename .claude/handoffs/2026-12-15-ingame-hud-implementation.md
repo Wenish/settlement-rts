@@ -2,7 +2,7 @@
 
 Status: active
 Created: 2026-12-15 · Updated: 2026-12-15
-Next step: Continue visual comparison and refinement against all exported screens; the current result is functional but is not yet a faithful match to all references.
+Next step: Execute WP-9 for the remaining economy and military tabs, then compare and integrate their rendered states in WP-8.
 
 ## Goal
 
@@ -133,6 +133,50 @@ Result:
 - Solution tests: 48/48; client and root builds, Godot editor build and headless launch passed. Rendered menu, HUD and economy without logged Godot errors.
 - Visual comparison remains incomplete: menu landscape and logo, the HUD's detailed composition and game artwork, several window contents, and other reference screens still differ. The screenshots are flattened references rather than reusable layered scene art. Do not claim exact visual fidelity or mark this handoff done.
 - Unsupported multiplayer operations, chain filters, prayers and other commands remain disabled or explicitly unavailable; production/consumption history is not fabricated.
+
+### WP-6 Refine pre-game screens against exports [x]
+Agent: task-worker
+Files: `client/scripts/Main.MenuDesign.cs`, pre-game-specific assets under `client/assets/menu/`, and this handoff. Do not edit `Main.cs`, HUD files, or tests.
+Do: Compare the currently rendered menu and pre-game screens with the matching exports 01–12 at the same aspect ratio and correct the largest remaining visual differences across the available screens. Prioritize the main-menu landscape, logo, typography, geometry, controls and modal composition. Preserve functional navigation, settings and match setup; keep backend-dependent controls explicitly unavailable. Reuse user-provided artwork where appropriate without replacing interactive screens with flat screenshots. Do not add artificial players or fake status.
+Check: Review each modified screen against its export; run focused validation if it does not conflict with WP-7. Record results and remaining discrepancies here, without editing other work packages or Next step.
+Result:
+- [~] Refined pre-game landscape gradients/curved hills and scene composition; aligned logo/menu positions, added framed panels and notched ribbons, ghost Back styling, and responsive typography/modal sizing.
+- Corrected Start Game anchoring: removed right/top anchors so the positioned button remains within its panel after returning from a match; also corrected redundant modal dimming and made the resolution choice reflect the current display size.
+- Files: `client/scripts/Main.MenuDesign.cs`, this WP-6 Result.
+- Verification: `git diff --check` passed; calculated Start Game bounds are on-screen at 1152×648 and 1920×1080. The expanded real-click smoke/build is deferred because WP-7 is actively changing `Main.cs`; tests were not edited.
+- Visual capture attempt: Godot Movie Maker produced no screenshot; headless capture crashed on a null texture. Export/spec comparison was source-based; final rendered review remains for WP-8.
+
+### WP-7 Refine in-game screens against exports [x]
+Agent: task-worker
+Files: `client/scripts/Main.cs`, new HUD-specific assets, and this handoff. Do not edit `Main.MenuDesign.cs`, pre-game files or tests.
+Do: Compare the current in-game HUD and windows against H01–H17 and improve visual fidelity, especially resource and bottom panels, construction categories/cards, selected state, windows and notifications. Use the same aspect ratio when comparing. Maintain live simulation data, real commands, input compatibility and responsive geometry; visibly disable unavailable functionality. Reuse the reference icon atlas; do not use flat screenshots as the interactive UI.
+Check: Review modified views against exports; run focused validation if it does not conflict with WP-6. Record results and remaining discrepancies here, without editing other work packages or Next step.
+Result:
+- Refined the H01/H17 build-category strip with reference-atlas icons, active gold state, Q–O keycaps, tooltips and selected-category title.
+- Selection actions offer Pause/Resume only for recipe buildings; P on non-production buildings retains explicit simulation rejection feedback.
+- Files: `client/scripts/Main.cs`, this WP-7 Result. Reviewed H01/H03/H05/H07/H13/H14/H17; no rendered comparison claimed.
+- Lifecycle correction withdrawn: `ShowDesignedMainMenu` already clears `_simulation`; no redundant lifecycle change retained in `Main.cs`.
+- Verification: `git diff --check -- client/scripts/Main.cs` passed. Build/tests/render checks deferred while WP-6 edits `Main.MenuDesign.cs`.
+- Leftover: rendered review after WP-6 is stable; WP-8 reports the 1152×648 Start Game regression for WP-6 investigation.
+
+### WP-8 Integrate and verify visual refinements [~]
+Depends on: WP-6, WP-7
+Agent: inline
+Files: tests, integration fixes and handoff.
+Do: Exercise menu, selection, construction and windows with real interaction, compare renders against the supplied screenshots, fix integration issues, update documentation, and run tests, builds and Godot headless launch.
+Check: All requested validation passes without runtime errors; describe any remaining differences honestly.
+Result:
+- Extended the smoke script to exercise real headquarters selection, control-group assignment/recall, multiplayer navigation with unavailable actions disabled, and returning from a match into settings and another match. Real mouse interaction with Start Game failed at 1152×648 after returning to setup; WP-6 is investigating. The main-menu entry already clears the previous simulation.
+- Fixed Start Game anchoring and compilation; actual clicks now start a second match at 1152×648, 1280×720 and 1920×1080. Added category mouse/key, pause, economy table fit, and headquarters action checks. Solution tests 48/48, client/root builds and all three smoke runs passed.
+- Rendered the menu, HUD and goods table and corrected menu logo overlap, notification card dimensions, management-window position, six-row fit and construction Close-button width. Additional goods remain accessible by scrolling; stock, notices and available buildings reflect real state rather than reference sample values.
+- Still open: H08–H13 management tabs and H03–H06 selected-state presentation must be compared and refined, along with remaining pre-game states; see WP-9.
+
+### WP-9 Match economy and military tab layouts [ ]
+Agent: task-worker
+Files: `client/scripts/Main.cs`, HUD-specific assets, and this handoff. Do not edit pre-game files or tests.
+Do: Compare the actual H08–H13 screen exports and the existing Economy Chains/Distribution/Tools/Workers/Storage and Military tabs. Replace plain placeholder layouts with reference-shaped tables, cards and controls using live simulation data where available. Clearly disable and label unsupported operations and show unavailable metrics as placeholders, not invented counts. Keep correct scrolling, tab switching and simulation command ownership; do not make unsupported functions appear active. Reuse HUD icons and styles, preserve the H07 six-row fit and other existing interactions.
+Check: Client/root build, plus appropriate headless and rendered checks if feasible. Record exactly what is implemented and any missing functionality under this WP.
+Result:
 
 ## Decisions
 

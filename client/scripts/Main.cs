@@ -265,7 +265,8 @@ public partial class Main : Node
             {
                 var card = new PanelContainer();
                 card.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
-                card.CustomMinimumSize = new Vector2(300, 48);
+                var windowHeight = Math.Clamp(GetViewport().GetVisibleRect().Size.Y * 0.72f, 420f, 620f);
+                card.CustomMinimumSize = new Vector2(300, Math.Clamp((windowHeight - 212f) / 6f, 35f, 68f));
                 var style = new StyleBoxFlat
                 {
                     BgColor = new Color("fff8e8"),
@@ -480,9 +481,10 @@ public partial class Main : Node
             var lines = new List<string>
             {
                 $"{building.DisplayName}   {entity.Health}/{entity.MaxHealth} HP",
-                entity.IsEnabled ? "Production enabled" : "Production paused",
                 $"Task: {entity.CurrentTask ?? "Idle"}",
             };
+            if (building.Recipes.Count > 0)
+                lines.Insert(1, entity.IsEnabled ? "Production enabled" : "Production paused");
             if (building.WorkerRequirement > 0)
             {
                 var assigned = entity.AssignedWorkerIds.Order().Select(id =>
@@ -621,7 +623,7 @@ public partial class Main : Node
 
         var notice = new VBoxContainer { MouseFilter = Control.MouseFilterEnum.Ignore };
         notice.AnchorLeft = 1; notice.AnchorTop = 0; notice.AnchorRight = 1; notice.AnchorBottom = 0;
-        notice.OffsetLeft = -372; notice.OffsetTop = 90; notice.OffsetRight = -12; notice.OffsetBottom = 244;
+        notice.OffsetLeft = -372; notice.OffsetTop = 90; notice.OffsetRight = -12; notice.OffsetBottom = 321;
         _noticeCards = notice;
         _noticeCards.AddThemeConstantOverride("separation", 5);
         root.AddChild(notice);
@@ -688,26 +690,56 @@ public partial class Main : Node
     {
         if (_contextContent is null) return;
         foreach (var child in _contextContent.GetChildren()) child.QueueFree();
-        AddLabel(_contextContent, "Construction", 19, new Color("704b35"));
         var categories = new HBoxContainer();
         categories.AddThemeConstantOverride("separation", 4);
         _contextContent.AddChild(categories);
         var categoryKeys = new[] { "Q", "W", "E", "R", "T", "Y", "U", "I", "O" };
+        var categoryIcons = new[] { (10, 1), (0, 0), (2, 0), (5, 0), (10, 0), (2, 1), (3, 1), (6, 1), (9, 1) };
         for (var index = 0; index < BuildCategories.Length; index++)
         {
             var categoryIndex = index;
-            var button = AddButton(categories, $"{categoryKeys[index]}  {BuildCategories[index].Name}",
-                () => SelectBuildCategory(categoryIndex), 0);
-            button.ClipText = true;
-            button.TooltipText = BuildCategories[index].Name;
-            button.CustomMinimumSize = new Vector2(0, 34);
-            button.AddThemeFontSizeOverride("font_size", 12);
-            if (index == _buildCategory)
+            var button = new Button
             {
-                button.AddThemeStyleboxOverride("normal", ButtonStyle(new Color("c49a3a"), new Color("70562a")));
-                button.AddThemeColorOverride("font_color", new Color("fff6d8"));
-            }
+                CustomMinimumSize = new Vector2(36, 36),
+                SizeFlagsHorizontal = Control.SizeFlags.ShrinkBegin,
+                FocusMode = Control.FocusModeEnum.None,
+                TooltipText = $"{BuildCategories[index].Name} ({categoryKeys[index]})",
+            };
+            button.AddThemeStyleboxOverride("normal", ButtonStyle(
+                index == _buildCategory ? new Color("e3a92b") : new Color("fff8ea"),
+                index == _buildCategory ? new Color("b07e14") : new Color("d9be86")));
+            button.AddThemeStyleboxOverride("hover", ButtonStyle(
+                index == _buildCategory ? new Color("e3a92b") : new Color("fbeecf"),
+                new Color("b48a4e")));
+            button.Pressed += () => SelectBuildCategory(categoryIndex);
+            categories.AddChild(button);
+
+            var (iconColumn, iconRow) = categoryIcons[index];
+            var icon = CreateHudIcon(iconColumn, iconRow, new Vector2(24, 24));
+            icon.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.Center);
+            icon.MouseFilter = Control.MouseFilterEnum.Ignore;
+            button.AddChild(icon);
+
+            var keycap = new PanelContainer
+            {
+                MouseFilter = Control.MouseFilterEnum.Ignore,
+                CustomMinimumSize = new Vector2(15, 15),
+            };
+            keycap.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.BottomRight);
+            keycap.OffsetLeft = -16;
+            keycap.OffsetTop = -16;
+            keycap.OffsetRight = -1;
+            keycap.OffsetBottom = -1;
+            keycap.AddThemeStyleboxOverride("panel", KeycapStyle());
+            var keyLabel = AddLabel(keycap, categoryKeys[index], 9, new Color("463b2b"));
+            keyLabel.HorizontalAlignment = HorizontalAlignment.Center;
+            keyLabel.VerticalAlignment = VerticalAlignment.Center;
+            button.AddChild(keycap);
         }
+        var categoryTitle = AddLabel(categories, BuildCategories[_buildCategory].Name, 18, new Color("463b2b"));
+        categoryTitle.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+        categoryTitle.SizeFlagsVertical = Control.SizeFlags.ShrinkCenter;
+        categoryTitle.HorizontalAlignment = HorizontalAlignment.Right;
 
         var choices = new HBoxContainer();
         choices.AddThemeConstantOverride("separation", 6);
@@ -802,8 +834,9 @@ public partial class Main : Node
         _contextContent.AddChild(footer);
         AddLabel(footer, "Green site is valid. Red site is blocked or outside your land.", 11,
             new Color("655744")).SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
-        AddButton(footer, "Close", () => { _buildMenuOpen = false; if (_buildPanel is not null) _buildPanel.Visible = false; }, 0)
-            .CustomMinimumSize = new Vector2(72, 28);
+        var close = AddButton(footer, "Close", () => { _buildMenuOpen = false; if (_buildPanel is not null) _buildPanel.Visible = false; }, 0);
+        close.CustomMinimumSize = new Vector2(72, 28);
+        close.SizeFlagsHorizontal = Control.SizeFlags.ShrinkEnd;
     }
 
     private void SelectBuildCategory(int index)
@@ -838,10 +871,12 @@ public partial class Main : Node
         overlay.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
         _screen!.AddChild(overlay);
         _managementOverlay = overlay;
+        var viewportSize = GetViewport().GetVisibleRect().Size;
         var center = new CenterContainer();
         center.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
+        center.OffsetTop = -viewportSize.Y * 0.0375f;
+        center.OffsetBottom = -viewportSize.Y * 0.0375f;
         overlay.AddChild(center);
-        var viewportSize = GetViewport().GetVisibleRect().Size;
         var windowWidth = Math.Clamp(viewportSize.X * 0.73f, 700f, 1400f);
         var windowHeight = Math.Clamp(viewportSize.Y * 0.72f, 420f, 620f);
         var panel = NewHudPanel(windowWidth, windowHeight);
@@ -1414,7 +1449,8 @@ public partial class Main : Node
 
     private bool OverHud(Vector2 point) => _screen is not null &&
         _screen.GetChildren().OfType<Control>().Any(control =>
-            control.Visible && control.GetGlobalRect().HasPoint(point));
+            control.Visible && control.MouseFilter != Control.MouseFilterEnum.Ignore &&
+            control.GetGlobalRect().HasPoint(point));
 
     private void CapturePreviousPositions()
     {
@@ -2170,8 +2206,9 @@ public partial class Main : Node
                     Submit(new SetProductionPriorityCommand(LocalPlayerId, selectedBuilding.Id,
                         Math.Min(1000, selectedBuilding.ProductionPriority + 10))));
             }
-            AddActionButton(actionGrid, $"Toggle {selectedBuilding.Kind}", () =>
-                Submit(new SetBuildingEnabledCommand(LocalPlayerId, selectedBuilding.Id, !selectedBuilding.IsEnabled)));
+            if (BuildingDefinitions.All[selectedBuilding.Kind].Recipes.Count > 0)
+                AddActionButton(actionGrid, selectedBuilding.IsEnabled ? "Pause [P]" : "Resume [P]", () =>
+                    Submit(new SetBuildingEnabledCommand(LocalPlayerId, selectedBuilding.Id, !selectedBuilding.IsEnabled)));
             if (BuildingDefinitions.All[selectedBuilding.Kind].WorkerRequirement > 0)
                 AddActionButton(actionGrid, "Assign available worker", () =>
             {
@@ -2220,7 +2257,17 @@ public partial class Main : Node
     private void Submit(IGameCommand command)
     {
         if (_simulation is null) return;
-        SetNotice(_simulation.SubmitCommand(command) ? "Command submitted." : "Command rejected by simulation.");
+        var accepted = _simulation.SubmitCommand(command);
+        var rejection = "Command rejected by simulation.";
+        if (command is SetBuildingEnabledCommand pauseCommand)
+        {
+            rejection = "Pause command rejected by simulation.";
+            if (_simulation.Entities.TryGetValue(pauseCommand.BuildingId, out var building) &&
+                BuildingDefinitions.All.TryGetValue(building.Kind, out var definition) &&
+                definition.Recipes.Count == 0)
+                rejection = "Pause command rejected: this building has no production recipe.";
+        }
+        SetNotice(accepted ? "Command submitted." : rejection);
         RefreshSelection();
     }
 
@@ -2388,7 +2435,7 @@ public partial class Main : Node
         foreach (var child in _noticeCards.GetChildren()) child.QueueFree();
         foreach (var message in _noticeHistory.Reverse())
         {
-            var card = new PanelContainer();
+            var card = new PanelContainer { CustomMinimumSize = new Vector2(0, 54) };
             var alert = message.Contains("attack", StringComparison.OrdinalIgnoreCase) ||
                          message.Contains("needs", StringComparison.OrdinalIgnoreCase) ||
                          message.Contains("invalid", StringComparison.OrdinalIgnoreCase);
@@ -2406,6 +2453,7 @@ public partial class Main : Node
             card.AddThemeStyleboxOverride("panel", style);
             var label = AddLabel(card, message, 12, new Color("463b2b"));
             label.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+            label.VerticalAlignment = VerticalAlignment.Center;
             _noticeCards.AddChild(card);
         }
     }
