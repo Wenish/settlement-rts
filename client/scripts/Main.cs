@@ -44,12 +44,22 @@ public partial class Main : Node
     private EntityKind _buildingToPlace;
     private int _seed = 12345;
     private int _mapSize = 64;
-    private string _notice = "Ready";
     private Label? _resourceLabel;
     private Label? _matchLabel;
     private Label? _selectionLabel;
     private Label? _noticeLabel;
+    private Label? _settlerLabel;
     private VBoxContainer? _selectionActions;
+    private VBoxContainer? _contextContent;
+    private PanelContainer? _buildPanel;
+    private PanelContainer? _selectionPanel;
+    private Control? _managementOverlay;
+    private Label? _managementBody;
+    private Label? _managementTitle;
+    private int _managementTab;
+    private int _managementRefreshTick = -1;
+    private bool _buildMenuOpen = true;
+    private readonly Queue<string> _noticeHistory = new();
     private GridContainer? _minimap;
     private Control? _pauseOverlay;
     private Control? _settingsOverlay;
@@ -59,6 +69,22 @@ public partial class Main : Node
     private bool _selecting;
     private Vector2 _selectionStart;
     private ColorRect? _selectionRect;
+    private static readonly (string Name, EntityKind[] Buildings)[] BuildCategories =
+    [
+        ("Housing", [EntityKind.SmallResidence, EntityKind.Residence, EntityKind.MediumResidence, EntityKind.LargeResidence]),
+        ("Wood", [EntityKind.Woodcutter, EntityKind.Forester, EntityKind.Sawmill]),
+        ("Stone", [EntityKind.Stonecutter, EntityKind.StoneMine]),
+        ("Food", [EntityKind.Fisherman, EntityKind.GrainFarm, EntityKind.Mill, EntityKind.Bakery, EntityKind.Waterworks, EntityKind.LivestockFarm, EntityKind.Slaughterhouse]),
+        ("Mining", [EntityKind.CoalMine, EntityKind.IronMine, EntityKind.GoldMine, EntityKind.IronSmelter, EntityKind.GoldSmelter]),
+        ("Crafts", [EntityKind.ToolSmith, EntityKind.WeaponSmith]),
+        ("Military", [EntityKind.Barracks, EntityKind.SmallTower, EntityKind.LargeTower, EntityKind.Castle, EntityKind.LookoutTower, EntityKind.MedicalBuilding]),
+        ("Temple", [EntityKind.Winery, EntityKind.SmallTemple, EntityKind.LargeTemple]),
+        ("Logistics", [EntityKind.Storage]),
+    ];
+    private int _buildCategory;
+    private int _lastHudTick = -1;
+    private int _lastMinimapTick = -1;
+    private static FontFile? _titleFont;
 
     public override void _Ready() => ShowMainMenu();
 
@@ -156,6 +182,9 @@ public partial class Main : Node
         _placementPreviewValidationTick = -1;
         _placementPreviewIsValid = null;
         _accumulator = 0;
+        _lastHudTick = -1;
+        _lastMinimapTick = -1;
+        _buildMenuOpen = true;
         BuildWorld();
         BuildGameHud();
     }
@@ -234,18 +263,78 @@ public partial class Main : Node
         }
     }
 
-    private string DescribeSelection(Entity entity)
+    private string DescribeEntityDetails(Entity entity)
     {
-        if (entity.Kind == EntityKind.ConstructionSite && entity.ConstructionKind is { } kind &&
-            BuildingDefinitions.All.TryGetValue(kind, out var definition))
+        var typeName = DisplayEntityName(entity);
+        if (entity.Kind == EntityKind.ConstructionSite)
         {
-            var remaining = entity.ConstructionRemaining.Count == 0
-                ? (entity.AssignedWorkerIds.Count == 0 ? "Builder needed" : $"Building {entity.ConstructionProgress:P0}")
-                : "Needs " + string.Join(", ", entity.ConstructionRemaining.OrderBy(pair => pair.Key)
+            var remaining = entity.ConstructionRemaining.Count == 0 ? "Materials delivered" :
+                string.Join(", ", entity.ConstructionRemaining.OrderBy(pair => pair.Key)
                     .Select(pair => $"{pair.Value} {pair.Key}"));
-            return $"{definition.DisplayName} site · {remaining}";
+            var builderCount = entity.AssignedWorkerIds.Count;
+            return $"{typeName} site   {entity.Health}/{entity.MaxHealth} HP\n" +
+                $"Construction {entity.ConstructionProgress:P0}   Builders {builderCount}\n" +
+                (remaining == "Materials delivered" ? remaining : $"Still needed: {remaining}");
         }
-        return $"{entity.Kind} · {entity.Health}/{entity.MaxHealth} HP · {entity.CurrentTask}";
+
+        if (BuildingDefinitions.All.TryGetValue(entity.Kind, out var building))
+        {
+            var lines = new List<string>
+            {
+                $"{building.DisplayName}   {entity.Health}/{entity.MaxHealth} HP",
+                entity.IsEnabled ? "Production enabled" : "Production paused",
+                $"Task: {entity.CurrentTask ?? "Idle"}",
+            };
+            if (building.WorkerRequirement > 0)
+            {
+                var assigned = entity.AssignedWorkerIds.Order().Select(id =>
+                    _simulation!.Entities.TryGetValue(id, out var worker) ? worker.Kind.ToString() : "Worker").ToArray();
+                lines.Add($"Workers: {assigned.Length}/{building.WorkerRequirement}" +
+                    (assigned.Length == 0 ? "" : $"  ({string.Join(", ", assigned)})"));
+            }
+            if (building.Recipes.Count > 0)
+            {
+                var recipe = building.Recipes[0];
+                lines.Add($"Input: {(recipe.Inputs.Count == 0 ? "none" : string.Join(", ", recipe.Inputs.Select(pair => $"{pair.Value} {pair.Key}")))}");
+                lines.Add($"Output: {string.Join(", ", recipe.Outputs.Select(pair => $"{pair.Value} {pair.Key}"))}");
+                lines.Add($"Production: {entity.ProductionProgress:P0}");
+                var goods = GetLocalGoods(_simulation!.Entities.Values.Where(candidate => candidate.OwnerPlayerId == LocalPlayerId));
+                var missing = recipe.Inputs.Where(pair => goods.GetValueOrDefault(pair.Key) < pair.Value)
+                    .Select(pair => pair.Key.ToString()).ToList();
+                if (recipe.RequiredTool is { } tool && goods.GetValueOrDefault(tool) == 0) missing.Add(tool.ToString());
+                if (missing.Count > 0) lines.Add($"Missing goods or tools: {string.Join(", ", missing)}");
+            }
+            return string.Join("\n", lines);
+        }
+
+        if (UnitDefinitions.All.TryGetValue(entity.Kind, out var unit))
+        {
+            var lines = new List<string>
+            {
+                $"{unit.Kind}   {entity.Health}/{entity.MaxHealth} HP",
+                $"Task: {entity.CurrentTask ?? "Idle"}",
+            };
+            if (unit.AttackDamage > 0)
+                lines.Add($"Attack {unit.AttackDamage} damage   Range {unit.AttackRange:0.#}");
+            if (entity.MoveTarget is { } target) lines.Add($"Moving to {target.X:0}, {target.Y:0}");
+            lines.Add("Special abilities are not implemented.");
+            return string.Join("\n", lines);
+        }
+        return $"{typeName}   {entity.Health}/{entity.MaxHealth} HP\n{entity.CurrentTask ?? "Idle"}";
+    }
+
+    private string DescribeSelectionGroup(Entity[] entities)
+    {
+        if (entities.Length == 1) return DescribeEntityDetails(entities[0]);
+        if (entities.Length > 1 && entities.All(entity => UnitDefinitions.All.ContainsKey(entity.Kind)))
+        {
+            var composition = entities.GroupBy(entity => entity.Kind).OrderBy(group => group.Key)
+                .Select(group => $"{group.Key} {group.Count()}");
+            return $"{entities.Length} units selected\n{string.Join(", ", composition)}\n" +
+                $"Health {entities.Sum(entity => entity.Health)} / {entities.Sum(entity => entity.MaxHealth)}";
+        }
+        return string.Join("\n\n", entities.Take(2).Select(DescribeEntityDetails)) +
+            (entities.Length > 2 ? $"\n\nand {entities.Length - 2} more selected" : "");
     }
 
     private void AssignBuilder(int constructionSiteId)
@@ -296,79 +385,335 @@ public partial class Main : Node
     private void BuildGameHud()
     {
         var root = NewScreen();
-        var top = NewPanel(0, 58);
-        top.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.TopWide);
-        top.OffsetLeft = 12; top.OffsetRight = -12; top.OffsetTop = 10; top.OffsetBottom = 68;
-        var topRow = new HBoxContainer { Alignment = BoxContainer.AlignmentMode.Center };
-        topRow.AddThemeConstantOverride("separation", 22);
+        _noticeHistory.Clear();
+        var viewportSize = GetViewport().GetVisibleRect().Size;
+        var sidePanelWidth = Math.Clamp((viewportSize.X - 712f) / 2f, 180f, 240f);
+        var contextWidth = Math.Min(660f, Math.Max(500f, viewportSize.X - 2 * sidePanelWidth - 52f));
+
+        var top = NewHudPanel(0, 70);
+        top.AnchorLeft = 0; top.AnchorTop = 0; top.AnchorRight = 1; top.AnchorBottom = 0;
+        top.OffsetLeft = 12; top.OffsetRight = -12; top.OffsetTop = 10; top.OffsetBottom = 80;
+        var topRow = new HBoxContainer { Alignment = BoxContainer.AlignmentMode.Begin };
+        topRow.AddThemeConstantOverride("separation", 8);
         top.AddChild(topRow);
-        _resourceLabel = AddLabel(topRow, "", 15, new Color("ead9b5"));
+        _resourceLabel = AddLabel(topRow, "", 13, new Color("463b2b"));
         _resourceLabel.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
-        _matchLabel = AddLabel(topRow, "", 15);
-        _matchLabel.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
-        AddButton(topRow, "PAUSE  [Esc]", TogglePause, 140);
+        _resourceLabel.SizeFlagsVertical = Control.SizeFlags.ShrinkCenter;
+        _resourceLabel.AutowrapMode = TextServer.AutowrapMode.Off;
+        _resourceLabel.ClipText = true;
+        _resourceLabel.TooltipText = "Settlement-wide goods totals. Economy lists every good.";
+        _matchLabel = AddLabel(topRow, "", 14, new Color("463b2b"));
+        _matchLabel.SizeFlagsHorizontal = Control.SizeFlags.ShrinkBegin;
+        _matchLabel.SizeFlagsVertical = Control.SizeFlags.ShrinkCenter;
+        _matchLabel.AutowrapMode = TextServer.AutowrapMode.Off;
+        _matchLabel.ClipText = true;
+        AddFixedButton(topRow, "Economy", () => OpenManagementWindow(false), 82);
+        AddFixedButton(topRow, "Military", () => OpenManagementWindow(true), 82);
+        AddFixedButton(topRow, "Build", ShowConstructionMenu, 58);
+        AddFixedButton(topRow, "Chat", () => SetNotice("Team chat is not available in this offline match."), 58);
+        AddFixedButton(topRow, "Menu", TogglePause, 58);
         root.AddChild(top);
 
-        var left = NewPanel(245, 0);
-        left.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.LeftWide);
-        left.OffsetLeft = 12; left.OffsetTop = 84; left.OffsetRight = 257; left.OffsetBottom = -84;
-        var leftContent = new VBoxContainer();
-        left.AddChild(leftContent);
-        AddLabel(leftContent, "CONSTRUCTION", 18, new Color("e8c98d"));
-        AddLabel(leftContent, "Green footprint = valid site. Red = blocked or outside your territory.", 12);
-        foreach (var kind in new[] { EntityKind.Residence, EntityKind.Woodcutter, EntityKind.Sawmill, EntityKind.Stonecutter, EntityKind.Storage, EntityKind.Barracks, EntityKind.GuardTower })
-        {
-            var display = BuildingDefinitions.All[kind].DisplayName;
-            AddButton(leftContent, display, () => ArmBuildingPlacement(kind), 215);
-        }
-        AddLabel(leftContent, "MILITARY", 17, new Color("e8c98d"));
-        AddButton(leftContent, "Move selected — right-click map", () => SetNotice("Right-click the map to move selected units."), 215);
-        AddButton(leftContent, "Stop selected [X]", StopSelected, 215);
-        AddButton(leftContent, "Attack-move [G]", () =>
-        {
-            _attackMoveArmed = !_attackMoveArmed;
-            SetNotice(_attackMoveArmed ? "Attack-move armed; right-click a destination." : "Attack-move cancelled.");
-        }, 215);
-        AddLabel(leftContent, "Camera: WASD/arrows · edge scroll · middle-drag · wheel zoom · F focus", 11);
-        root.AddChild(left);
+        var notice = NewHudPanel(340, 82);
+        notice.AnchorLeft = 1; notice.AnchorTop = 0; notice.AnchorRight = 1; notice.AnchorBottom = 0;
+        notice.OffsetLeft = -352; notice.OffsetTop = 90; notice.OffsetRight = -12; notice.OffsetBottom = 172;
+        var noticeContent = new VBoxContainer();
+        notice.AddChild(noticeContent);
+        AddLabel(noticeContent, "Recent", 13, new Color("704b35"));
+        _noticeLabel = AddLabel(noticeContent, "", 13, new Color("463b2b"));
+        _noticeLabel.AutowrapMode = TextServer.AutowrapMode.Word;
+        root.AddChild(notice);
 
-        var right = NewPanel(260, 0);
-        right.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.RightWide);
-        right.OffsetLeft = -272; right.OffsetTop = 84; right.OffsetRight = -12; right.OffsetBottom = -218;
-        var rightContent = new VBoxContainer();
-        right.AddChild(rightContent);
-        AddLabel(rightContent, "SELECTION", 18, new Color("e8c98d"));
-        _selectionLabel = AddLabel(rightContent, "Nothing selected", 14);
-        _selectionActions = new VBoxContainer();
-        rightContent.AddChild(_selectionActions);
-        root.AddChild(right);
-
-        var mapPanel = NewPanel(260, 190);
-        mapPanel.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.BottomRight);
-        mapPanel.OffsetLeft = -272; mapPanel.OffsetTop = -206; mapPanel.OffsetRight = -12; mapPanel.OffsetBottom = -12;
+        var mapPanel = NewHudPanel(sidePanelWidth, 160);
+        mapPanel.AnchorLeft = 0; mapPanel.AnchorTop = 1; mapPanel.AnchorRight = 0; mapPanel.AnchorBottom = 1;
+        mapPanel.OffsetLeft = 12; mapPanel.OffsetTop = -172; mapPanel.OffsetRight = 12 + sidePanelWidth; mapPanel.OffsetBottom = -12;
         var mapBox = new VBoxContainer();
         mapPanel.AddChild(mapBox);
-        AddLabel(mapBox, "MAP OVERVIEW", 14, new Color("e8c98d"));
-        _minimap = new GridContainer { Columns = 8, SizeFlagsVertical = Control.SizeFlags.ExpandFill };
+        AddLabel(mapBox, "Map", 15, new Color("704b35"));
+        _minimap = new GridContainer { Columns = 8, SizeFlagsVertical = Control.SizeFlags.ExpandFill, SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
         _minimap.AddThemeConstantOverride("h_separation", 1);
         _minimap.AddThemeConstantOverride("v_separation", 1);
         mapBox.AddChild(_minimap);
         root.AddChild(mapPanel);
         for (var i = 0; i < 64; i++)
         {
-            var cell = new Button { Text = "", CustomMinimumSize = new Vector2(26, 15), FocusMode = Control.FocusModeEnum.None };
+            var cell = new Button { Text = "", CustomMinimumSize = new Vector2(22, 12), FocusMode = Control.FocusModeEnum.None, MouseDefaultCursorShape = Control.CursorShape.PointingHand };
             var index = i;
             cell.Pressed += () => CenterCameraOnMapCell(index);
             _minimap.AddChild(cell);
             _miniCells.Add(cell);
         }
 
-        var notice = NewPanel(480, 38);
-        notice.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.BottomWide);
-        notice.OffsetLeft = 270; notice.OffsetTop = -56; notice.OffsetRight = -270; notice.OffsetBottom = -12;
-        _noticeLabel = AddLabel(notice, _notice, 14, new Color("f0dfb8"));
-        _noticeLabel.HorizontalAlignment = HorizontalAlignment.Center;
-        root.AddChild(notice);
+        _buildPanel = NewHudPanel(contextWidth, 232);
+        _buildPanel.AnchorLeft = 0.5f; _buildPanel.AnchorTop = 1; _buildPanel.AnchorRight = 0.5f; _buildPanel.AnchorBottom = 1;
+        _buildPanel.OffsetLeft = -contextWidth / 2; _buildPanel.OffsetTop = -244;
+        _buildPanel.OffsetRight = contextWidth / 2; _buildPanel.OffsetBottom = -12;
+        _contextContent = new VBoxContainer();
+        _contextContent.AddThemeConstantOverride("separation", 5);
+        _buildPanel.AddChild(_contextContent);
+        root.AddChild(_buildPanel);
+        BuildConstructionMenu();
+
+        _selectionPanel = NewHudPanel(contextWidth, 232);
+        _selectionPanel.AnchorLeft = 0.5f; _selectionPanel.AnchorTop = 1; _selectionPanel.AnchorRight = 0.5f; _selectionPanel.AnchorBottom = 1;
+        _selectionPanel.OffsetLeft = -contextWidth / 2; _selectionPanel.OffsetTop = -244;
+        _selectionPanel.OffsetRight = contextWidth / 2; _selectionPanel.OffsetBottom = -12;
+        var selectionContent = new VBoxContainer();
+        _selectionPanel.AddChild(selectionContent);
+        _selectionLabel = AddLabel(selectionContent, "Nothing selected", 13, new Color("463b2b"));
+        _selectionLabel.SizeFlagsVertical = Control.SizeFlags.ExpandFill;
+        _selectionActions = new VBoxContainer();
+        selectionContent.AddChild(_selectionActions);
+        root.AddChild(_selectionPanel);
+        _selectionPanel.Visible = false;
+
+        var settlers = NewHudPanel(sidePanelWidth, 148);
+        settlers.AnchorLeft = 1; settlers.AnchorTop = 1; settlers.AnchorRight = 1; settlers.AnchorBottom = 1;
+        settlers.OffsetLeft = -12 - sidePanelWidth; settlers.OffsetTop = -160;
+        settlers.OffsetRight = -12; settlers.OffsetBottom = -12;
+        var settlerContent = new VBoxContainer();
+        settlers.AddChild(settlerContent);
+        AddLabel(settlerContent, "Settlers", 15, new Color("704b35"));
+        _settlerLabel = AddLabel(settlerContent, "", 12, new Color("463b2b"));
+        root.AddChild(settlers);
+        SetNotice("Settlement ready.");
+    }
+
+    private void BuildConstructionMenu()
+    {
+        if (_contextContent is null) return;
+        foreach (var child in _contextContent.GetChildren()) child.QueueFree();
+        AddLabel(_contextContent, "Construction", 17, new Color("704b35"));
+        AddLabel(_contextContent, "Choose a trade, then a building. Q W E R T Y U place from the list.", 11,
+            new Color("655744"));
+        var categories = new HBoxContainer();
+        categories.AddThemeConstantOverride("separation", 3);
+        _contextContent.AddChild(categories);
+        for (var index = 0; index < BuildCategories.Length; index++)
+        {
+            var categoryIndex = index;
+            var button = AddButton(categories, $"{index + 1} {BuildCategories[index].Name}",
+                () => SelectBuildCategory(categoryIndex), 0);
+            button.ClipText = true;
+            button.TooltipText = BuildCategories[index].Name;
+            button.CustomMinimumSize = new Vector2(0, 30);
+            button.AddThemeFontSizeOverride("font_size", 11);
+        }
+
+        var choices = new HBoxContainer();
+        choices.AddThemeConstantOverride("separation", 5);
+        _contextContent.AddChild(choices);
+        var listed = BuildCategories[_buildCategory].Buildings
+            .Where(kind => BuildingDefinitions.All.ContainsKey(kind)).Take(7).ToArray();
+        for (var index = 0; index < listed.Length; index++)
+        {
+            var kind = listed[index];
+            var definition = BuildingDefinitions.All[kind];
+            var key = new[] { "Q", "W", "E", "R", "T", "Y", "U" }[index];
+            var cost = string.Join(", ", definition.ConstructionCosts.OrderBy(pair => pair.Key)
+                .Select(pair => $"{pair.Value} {pair.Key}"));
+            var label = $"{key}  {definition.DisplayName}\n{cost}";
+            var button = AddButton(choices, label, () => ArmBuildingPlacement(kind), 0);
+            button.ClipText = true;
+            button.CustomMinimumSize = new Vector2(0, 56);
+            button.AddThemeFontSizeOverride("font_size", 10);
+            button.TooltipText = $"{definition.DisplayName}\n{cost}\n{definition.FootprintWidth} by {definition.FootprintHeight}";
+        }
+        var footer = new HBoxContainer();
+        _contextContent.AddChild(footer);
+        AddLabel(footer, "Green site is valid. Red site is blocked or outside your land.", 11,
+            new Color("655744")).SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+        AddButton(footer, "Close", () => { _buildMenuOpen = false; if (_buildPanel is not null) _buildPanel.Visible = false; }, 0)
+            .CustomMinimumSize = new Vector2(72, 28);
+    }
+
+    private void SelectBuildCategory(int index)
+    {
+        _buildCategory = index;
+        BuildConstructionMenu();
+    }
+
+    private void ShowConstructionMenu()
+    {
+        _selected.Clear();
+        RefreshSelection();
+        _buildMenuOpen = true;
+        if (_selectionPanel is not null) _selectionPanel.Visible = false;
+        if (_buildPanel is not null) _buildPanel.Visible = true;
+        BuildConstructionMenu();
+    }
+
+    private void OpenManagementWindow(bool military)
+    {
+        if (_simulation is null) return;
+        _draggingCamera = false;
+        _managementOverlay?.QueueFree();
+        _managementTab = 0;
+        _managementRefreshTick = -1;
+        var overlay = new ColorRect
+        {
+            Name = "ManagementWindow",
+            Color = new Color(0, 0, 0, 0.36f),
+            MouseFilter = Control.MouseFilterEnum.Stop,
+        };
+        overlay.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
+        _screen!.AddChild(overlay);
+        _managementOverlay = overlay;
+        var center = new CenterContainer();
+        center.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
+        overlay.AddChild(center);
+        var panel = NewHudPanel(700, 500);
+        center.AddChild(panel);
+        var content = new VBoxContainer();
+        content.AddThemeConstantOverride("separation", 8);
+        panel.AddChild(content);
+        var header = new HBoxContainer();
+        content.AddChild(header);
+        _managementTitle = AddLabel(header, military ? "Military" : "Economy", 22, new Color("704b35"));
+        _managementTitle.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+        AddButton(header, "Close", CloseManagementWindow, 90);
+
+        var tabs = new HBoxContainer();
+        tabs.AddThemeConstantOverride("separation", 3);
+        content.AddChild(tabs);
+        var tabNames = military
+            ? new[] { "Forces", "Buildings" }
+            : new[] { "Goods", "Chains", "Distribution", "Tools", "Workers", "Storage" };
+        for (var index = 0; index < tabNames.Length; index++)
+        {
+            var tabIndex = index;
+            var button = AddButton(tabs, tabNames[index], () =>
+            {
+                _managementTab = tabIndex;
+                RefreshManagementBody(military);
+            }, 0);
+            button.AddThemeFontSizeOverride("font_size", 11);
+        }
+
+        var scroll = new ScrollContainer { SizeFlagsVertical = Control.SizeFlags.ExpandFill };
+        content.AddChild(scroll);
+        _managementBody = AddLabel(scroll, "", 13, new Color("463b2b"));
+        _managementBody.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+        _managementBody.SizeFlagsVertical = Control.SizeFlags.ExpandFill;
+        var footer = AddLabel(content, "Match time follows simulation ticks. Unsupported controls are not shown.", 10,
+            new Color("655744"));
+        footer.HorizontalAlignment = HorizontalAlignment.Right;
+        RefreshManagementBody(military);
+    }
+
+    private void CloseManagementWindow()
+    {
+        _managementOverlay?.QueueFree();
+        _managementOverlay = null;
+        _managementBody = null;
+        _managementTitle = null;
+    }
+
+    private void RefreshManagementBody(bool military)
+    {
+        if (_managementBody is null || _simulation is null) return;
+        var owned = _simulation.Entities.Values.Where(entity => entity.OwnerPlayerId == LocalPlayerId)
+            .OrderBy(entity => entity.Id).ToArray();
+        if (military)
+        {
+            if (_managementTab == 0)
+            {
+                var forces = owned.Where(entity => UnitDefinitions.All.ContainsKey(entity.Kind)).ToArray();
+                var lines = new List<string>
+                {
+                    $"Units in the field: {forces.Length}",
+                    $"Swordsmen: {forces.Count(entity => entity.Kind == EntityKind.Swordsman)}",
+                    $"Archers: {forces.Count(entity => entity.Kind == EntityKind.Archer)}",
+                    $"Other specialists: {forces.Count(entity => entity.Kind is not EntityKind.Swordsman and not EntityKind.Archer)}",
+                    "",
+                    "Select units and right-click the map to move. G arms attack-move; X stops the selection."
+                };
+                _managementBody.Text = string.Join("\n", lines);
+            }
+            else
+            {
+                var buildings = owned.Where(entity => entity.Kind is EntityKind.Barracks or EntityKind.SmallTower or
+                    EntityKind.LargeTower or EntityKind.Castle or EntityKind.LookoutTower or EntityKind.MedicalBuilding).ToArray();
+                _managementBody.Text = $"Military buildings: {buildings.Length}\n" +
+                    string.Join("\n", buildings.Select(entity => $"{DisplayEntityName(entity)}  {entity.Health}/{entity.MaxHealth} HP")) +
+                    "\n\nRecruitment is available from a selected Barracks. Tactics beyond movement and attack-move are not implemented.";
+            }
+            return;
+        }
+
+        var goods = GetLocalGoods(owned);
+        switch (_managementTab)
+        {
+            case 0:
+                _managementBody.Text = "Goods held across your settlement\n\n" + FormatGoods(goods);
+                break;
+            case 1:
+                _managementBody.Text = string.Join("\n", owned.Where(entity =>
+                        BuildingDefinitions.All.TryGetValue(entity.Kind, out var def) && def.Recipes.Count > 0)
+                    .Select(entity =>
+                    {
+                        var def = BuildingDefinitions.All[entity.Kind];
+                        var recipe = def.Recipes[0];
+                        var output = string.Join(", ", recipe.Outputs.Select(pair => $"{pair.Value} {pair.Key}"));
+                        var inputs = recipe.Inputs.Count == 0 ? "No inputs" :
+                            string.Join(", ", recipe.Inputs.Select(pair => $"{pair.Value} {pair.Key}"));
+                        return $"{def.DisplayName}: {inputs} to {output} ({entity.ProductionProgress:P0})";
+                    }));
+                break;
+            case 2:
+                _managementBody.Text = "Resource distribution settings are not implemented.\n" +
+                    "Transport jobs are created automatically by the simulation; no manual routing control is available.";
+                break;
+            case 3:
+                _managementBody.Text = "Tools and equipment in the settlement\n\n" +
+                    FormatGoods(goods.Where(pair => pair.Key is ResourceType.Axe or ResourceType.Pickaxe or ResourceType.Scythe or
+                        ResourceType.FishingRod or ResourceType.Hammer or ResourceType.Shovel or ResourceType.Tools or
+                        ResourceType.Swords or ResourceType.Bows or ResourceType.MilitaryEquipment)
+                        .ToDictionary(pair => pair.Key, pair => pair.Value));
+                break;
+            case 4:
+                var player = _simulation.Players.GetValueOrDefault(LocalPlayerId);
+                var workers = owned.Where(entity => UnitDefinitions.All.ContainsKey(entity.Kind))
+                    .GroupBy(entity => entity.Profession).OrderBy(group => group.Key)
+                    .Select(group => $"{group.Key}: {group.Count()}");
+                _managementBody.Text = $"Population: {player?.PopulationCount ?? 0}\nFree settlers: {player?.FreePopulationCount ?? 0}\n\n" +
+                    string.Join("\n", workers) +
+                    "\n\nAssign workers from a selected workplace. Automatic workforce balancing is not available.";
+                break;
+            default:
+                _managementBody.Text = "Storage inventories\n\n" + string.Join("\n", owned.Where(entity =>
+                        entity.Kind == EntityKind.Storage || entity.Kind == EntityKind.Headquarters)
+                    .Select(entity => $"{DisplayEntityName(entity)} #{entity.Id}: {FormatGoods(entity.Inventory.Amounts)}")) +
+                    "\n\nStorage configuration controls are not implemented.";
+                break;
+        }
+    }
+
+    private Dictionary<ResourceType, int> GetLocalGoods(IEnumerable<Entity> owned)
+    {
+        var goods = new Dictionary<ResourceType, int>();
+        foreach (var entity in owned.OrderBy(entity => entity.Id))
+        foreach (var pair in entity.Inventory.Amounts.OrderBy(pair => pair.Key))
+            goods[pair.Key] = goods.GetValueOrDefault(pair.Key) + pair.Value;
+        if (_simulation?.Players.TryGetValue(LocalPlayerId, out var player) == true)
+            foreach (var pair in player.Inventory.Amounts.OrderBy(pair => pair.Key))
+                goods[pair.Key] = goods.GetValueOrDefault(pair.Key) + pair.Value;
+        return goods;
+    }
+
+    private static string FormatGoods(IEnumerable<KeyValuePair<ResourceType, int>> goods)
+    {
+        var entries = goods.Where(pair => pair.Value != 0).OrderBy(pair => pair.Key)
+            .Select(pair => $"{pair.Key}: {pair.Value}").ToArray();
+        return entries.Length == 0 ? "No stored goods." : string.Join("\n", entries);
+    }
+
+    private static string DisplayEntityName(Entity entity)
+    {
+        var kind = entity.Kind == EntityKind.ConstructionSite ? entity.ConstructionKind : entity.Kind;
+        return kind is { } building && BuildingDefinitions.All.TryGetValue(building, out var definition)
+            ? definition.DisplayName
+            : kind?.ToString() ?? entity.Kind.ToString();
     }
 
     public override void _Process(double delta)
@@ -398,6 +743,7 @@ public partial class Main : Node
         if (_simulation is null) return;
         if (@event is InputEventKey key && key.Pressed && !key.Echo && key.Keycode == Key.Escape)
         {
+            if (_managementOverlay is not null) { CloseManagementWindow(); GetViewport().SetInputAsHandled(); return; }
             if (_settingsOverlay is not null) { _settingsOverlay.QueueFree(); _settingsOverlay = null; }
             else if (_placingBuilding) HandleEscapePlacement();
             else TogglePause();
@@ -405,8 +751,35 @@ public partial class Main : Node
             return;
         }
         if (@event is InputEventKey hotkey && hotkey.Pressed && !hotkey.Echo &&
-            !_paused && _settingsOverlay is null)
+            !_paused && _settingsOverlay is null && _managementOverlay is null)
         {
+            if (_managementOverlay is null && _buildMenuOpen && _selected.Count == 0)
+            {
+                var category = hotkey.Keycode switch
+                {
+                    Key.Key1 => 0, Key.Key2 => 1, Key.Key3 => 2, Key.Key4 => 3, Key.Key5 => 4,
+                    Key.Key6 => 5, Key.Key7 => 6, Key.Key8 => 7, Key.Key9 => 8, _ => -1,
+                };
+                if (category >= 0)
+                {
+                    SelectBuildCategory(category);
+                    GetViewport().SetInputAsHandled();
+                    return;
+                }
+
+                var buildingIndex = hotkey.Keycode switch
+                {
+                    Key.Q => 0, Key.W => 1, Key.E => 2, Key.R => 3,
+                    Key.T => 4, Key.Y => 5, Key.U => 6, _ => -1,
+                };
+                var choices = BuildCategories[_buildCategory].Buildings.Where(BuildingDefinitions.All.ContainsKey).Take(7).ToArray();
+                if (buildingIndex >= 0 && buildingIndex < choices.Length)
+                {
+                    ArmBuildingPlacement(choices[buildingIndex]);
+                    GetViewport().SetInputAsHandled();
+                    return;
+                }
+            }
             switch (hotkey.Keycode)
             {
                 case Key.G:
@@ -431,6 +804,11 @@ public partial class Main : Node
 
         if (@event is InputEventMouseMotion motion)
         {
+            if (_managementOverlay is not null)
+            {
+                _draggingCamera = false;
+                return;
+            }
             if (_draggingCamera && _camera is not null)
             {
                 var scale = _camera.Size / Math.Max(1f, GetViewport().GetVisibleRect().Size.Y);
@@ -447,7 +825,8 @@ public partial class Main : Node
             return;
         }
 
-        if (@event is not InputEventMouseButton mouse || _paused || _settingsOverlay is not null) return;
+        if (@event is not InputEventMouseButton mouse || _paused || _settingsOverlay is not null ||
+            _managementOverlay is not null) return;
         if (mouse.ButtonIndex == MouseButton.Middle)
         {
             _draggingCamera = mouse.Pressed;
@@ -547,11 +926,11 @@ public partial class Main : Node
 
     private void HandleCamera(double delta)
     {
-        if (_camera is null || _paused) return;
+        if (_camera is null || _paused || _managementOverlay is not null) return;
         var direction = Vector2.Zero;
         if (Input.IsKeyPressed(Key.A) || Input.IsKeyPressed(Key.Left)) direction.X -= 1;
         if (Input.IsKeyPressed(Key.D) || Input.IsKeyPressed(Key.Right)) direction.X += 1;
-        if (Input.IsKeyPressed(Key.W) || Input.IsKeyPressed(Key.Up)) direction.Y -= 1;
+        if ((_buildPanel?.Visible != true && Input.IsKeyPressed(Key.W)) || Input.IsKeyPressed(Key.Up)) direction.Y -= 1;
         if (Input.IsKeyPressed(Key.S) || Input.IsKeyPressed(Key.Down)) direction.Y += 1;
         var viewportSize = GetViewport().GetVisibleRect().Size;
         var mouse = GetViewport().GetMousePosition();
@@ -632,8 +1011,9 @@ public partial class Main : Node
         return entity.Position;
     }
 
-    private bool OverHud(Vector2 point) => point.X < 270 || point.X > GetViewport().GetVisibleRect().Size.X - 270 ||
-        point.Y < 76 || point.Y > GetViewport().GetVisibleRect().Size.Y - 220;
+    private bool OverHud(Vector2 point) => _screen is not null &&
+        _screen.GetChildren().OfType<Control>().Any(control =>
+            control.Visible && control.GetGlobalRect().HasPoint(point));
 
     private void CapturePreviousPositions()
     {
@@ -1321,21 +1701,37 @@ public partial class Main : Node
         if (_selectionLabel is null || _selectionActions is null) return;
         foreach (var child in _selectionActions.GetChildren()) child.QueueFree();
         var entities = _selected.Where(id => _simulation!.Entities.ContainsKey(id)).Select(id => _simulation!.Entities[id]).ToArray();
-        _selectionLabel.Text = entities.Length == 0 ? "Nothing selected" :
-            string.Join("\n", entities.Select(DescribeSelection));
+        _selectionLabel.Text = entities.Length == 0 ? "Nothing selected" : DescribeSelectionGroup(entities);
+        if (_selectionPanel is not null) _selectionPanel.Visible = entities.Length > 0;
+        if (_buildPanel is not null) _buildPanel.Visible = entities.Length == 0 && _buildMenuOpen;
         if (entities.Length == 0) return;
+        var heading = new HBoxContainer();
+        _selectionActions.AddChild(heading);
+        AddActionButton(heading, "Construction menu", ShowConstructionMenu);
+        var actionGrid = new GridContainer { Columns = 3 };
+        actionGrid.AddThemeConstantOverride("h_separation", 5);
+        actionGrid.AddThemeConstantOverride("v_separation", 3);
+        _selectionActions.AddChild(actionGrid);
         var building = entities.FirstOrDefault(entity => entity.OwnerPlayerId == LocalPlayerId && entity.Kind == EntityKind.Barracks);
         if (building is not null)
         {
-            AddButton(_selectionActions, "Recruit swordsman", () => Submit(new RecruitUnitCommand(LocalPlayerId, building.Id, EntityKind.Swordsman)));
-            AddButton(_selectionActions, "Recruit archer", () => Submit(new RecruitUnitCommand(LocalPlayerId, building.Id, EntityKind.Archer)));
+            AddActionButton(actionGrid, "Recruit swordsman", () => Submit(new RecruitUnitCommand(LocalPlayerId, building.Id, EntityKind.Swordsman)));
+            AddActionButton(actionGrid, "Recruit archer", () => Submit(new RecruitUnitCommand(LocalPlayerId, building.Id, EntityKind.Archer)));
         }
         foreach (var selectedBuilding in entities.Where(entity => entity.OwnerPlayerId == LocalPlayerId &&
-                     BuildingDefinitions.All.TryGetValue(entity.Kind, out var def) && def.WorkerRequirement > 0))
+                     BuildingDefinitions.All.TryGetValue(entity.Kind, out var def) &&
+                     (def.WorkerRequirement > 0 || def.Recipes.Count > 0)))
         {
-            AddButton(_selectionActions, $"Toggle {selectedBuilding.Kind}", () =>
+            if (BuildingDefinitions.All[selectedBuilding.Kind].Recipes.Count > 0)
+            {
+                AddActionButton(actionGrid, $"Production priority {selectedBuilding.ProductionPriority}  +10", () =>
+                    Submit(new SetProductionPriorityCommand(LocalPlayerId, selectedBuilding.Id,
+                        Math.Min(1000, selectedBuilding.ProductionPriority + 10))));
+            }
+            AddActionButton(actionGrid, $"Toggle {selectedBuilding.Kind}", () =>
                 Submit(new SetBuildingEnabledCommand(LocalPlayerId, selectedBuilding.Id, !selectedBuilding.IsEnabled)));
-            AddButton(_selectionActions, "Assign available worker", () =>
+            if (BuildingDefinitions.All[selectedBuilding.Kind].WorkerRequirement > 0)
+                AddActionButton(actionGrid, "Assign available worker", () =>
             {
                 var worker = _simulation!.Entities.Values.OrderBy(e => e.Id).FirstOrDefault(e =>
                     e.OwnerPlayerId == LocalPlayerId && e.Profession == Profession.FreeSettler && e.AssignedWorkerId is null);
@@ -1345,19 +1741,22 @@ public partial class Main : Node
         foreach (var site in entities.Where(entity => entity.OwnerPlayerId == LocalPlayerId &&
                      entity.Kind == EntityKind.ConstructionSite))
         {
+            AddActionButton(actionGrid, $"Construction priority {site.ConstructionPriority}  +10", () =>
+                Submit(new SetConstructionPriorityCommand(LocalPlayerId, site.Id,
+                    Math.Min(1000, site.ConstructionPriority + 10))));
             var hasBuilder = site.AssignedWorkerIds.Any(workerId =>
                 _simulation!.Entities.TryGetValue(workerId, out var worker) && worker.Profession == Profession.Builder);
             if (hasBuilder)
-                AddButton(_selectionActions, "Release builder", () =>
+                AddActionButton(actionGrid, "Release builder", () =>
                     Submit(new SetWorkforceAssignmentCommand(LocalPlayerId, site.Id, null)));
             else
-                AddButton(_selectionActions, "Assign builder", () => AssignBuilder(site.Id));
+                AddActionButton(actionGrid, "Assign builder", () => AssignBuilder(site.Id));
         }
         if (entities.Any(entity => UnitDefinitions.All.ContainsKey(entity.Kind)))
         {
-            AddButton(_selectionActions, "Stop selected units [X]", StopSelected);
-            AddButton(_selectionActions, "Focus selection [F]", FocusSelection);
-            AddButton(_selectionActions, "Attack-move [G]", () =>
+            AddActionButton(actionGrid, "Stop [X]", StopSelected);
+            AddActionButton(actionGrid, "Focus [F]", FocusSelection);
+            AddActionButton(actionGrid, "Attack-move [G]", () =>
             {
                 _attackMoveArmed = true;
                 SetNotice("Attack-move armed; right-click a destination.");
@@ -1372,19 +1771,58 @@ public partial class Main : Node
         RefreshSelection();
     }
 
+    private static Button AddActionButton(Container parent, string text, Action action)
+    {
+        var button = AddButton(parent, text, action);
+        button.CustomMinimumSize = new Vector2(0, 27);
+        button.AddThemeFontSizeOverride("font_size", 11);
+        return button;
+    }
+
     private void UpdateHud()
     {
         if (_simulation is null) return;
+        if (_lastHudTick == _simulation.Tick) return;
+        _lastHudTick = _simulation.Tick;
+        var removedSelection = _selected.RemoveAll(id => !_simulation.Entities.ContainsKey(id)) > 0;
+        if (removedSelection) RefreshSelection();
         var player = _simulation.Players.GetValueOrDefault(LocalPlayerId);
         var hq = _simulation.Entities.Values.FirstOrDefault(entity =>
             entity.OwnerPlayerId == LocalPlayerId && entity.Kind == EntityKind.Headquarters);
         if (_resourceLabel is not null)
-            _resourceLabel.Text = hq is null ? "Settlement lost" :
-                string.Join("   ", hq.Inventory.Amounts.OrderBy(pair => pair.Key).Select(pair => $"{pair.Key}: {pair.Value}"));
+        {
+            var goods = GetLocalGoods(_simulation.Entities.Values.Where(entity => entity.OwnerPlayerId == LocalPlayerId));
+            var visibleGoods = goods.Where(pair => pair.Value > 0).OrderBy(pair => pair.Key).ToArray();
+            var summary = visibleGoods.Take(5).Select(pair => $"{pair.Key} {pair.Value}");
+            var omittedTypes = Math.Max(0, visibleGoods.Length - 5);
+            _resourceLabel.Text = $"Settlement goods{(hq is null ? "  No HQ" : "")}  {string.Join("  ", summary)}" +
+                (omittedTypes > 0 ? $"  +{omittedTypes} in Economy" : "");
+        }
         if (_matchLabel is not null)
-            _matchLabel.Text = $"Tick {_simulation.Tick} · {player?.PopulationCount ?? 0} population · {_simulation.State} · Seed {_simulation.Seed}";
-        if (_noticeLabel is not null) _noticeLabel.Text = _notice;
-        if (_minimap is null) return;
+        {
+            var elapsed = TimeSpan.FromSeconds(_simulation.Tick * GameSimulation.FixedDeltaSeconds);
+            _matchLabel.Text = $"{elapsed:mm\\:ss}   {player?.PopulationCount ?? 0} people   {player?.FreePopulationCount ?? 0} free   {_simulation.State}";
+        }
+        if (_settlerLabel is not null)
+            _settlerLabel.Text = $"Population  {player?.PopulationCount ?? 0}\nFree settlers  {player?.FreePopulationCount ?? 0}\n" +
+                $"Builders  {player?.ProfessionPopulation.GetValueOrDefault(Profession.Builder) ?? 0}\n" +
+                $"Carriers  {player?.ProfessionPopulation.GetValueOrDefault(Profession.Carrier) ?? 0}\n" +
+                $"Workers  {Math.Max(0, (player?.PopulationCount ?? 0) - (player?.FreePopulationCount ?? 0))}";
+        if (_noticeLabel is not null) _noticeLabel.Text = string.Join("\n", _noticeHistory);
+        if (_selected.Count > 0 && _selectionLabel is not null)
+        {
+            var selected = _selected.Where(_simulation.Entities.ContainsKey).Select(id => _simulation.Entities[id])
+                .OrderBy(entity => entity.Id);
+            _selectionLabel.Text = DescribeSelectionGroup(selected.ToArray());
+        }
+        if (_managementOverlay is not null && _managementRefreshTick != _simulation.Tick)
+        {
+            _managementRefreshTick = _simulation.Tick;
+            RefreshManagementBody(_managementTitle?.Text == "Military");
+        }
+        if (_minimap is null || (_lastMinimapTick == _simulation.Tick && _simulation.Tick != 0)) return;
+        if (_simulation.Tick % 4 != 0 && _lastMinimapTick >= 0) return;
+        _lastMinimapTick = _simulation.Tick;
         foreach (var (index, cell) in _miniCells.Select((button, index) => (index, button)))
         {
             var x0 = index % 8 * _simulation.Width / 8;
@@ -1482,21 +1920,35 @@ public partial class Main : Node
     {
         _placingBuilding = false;
         ClearPlacementPreview();
-        _notice = "Placement cancelled.";
+        SetNotice("Placement cancelled.");
     }
 
     private void SetNotice(string message)
     {
-        _notice = message;
-        if (_noticeLabel is not null) _noticeLabel.Text = message;
+        var elapsed = _simulation is null ? "" : $"[{TimeSpan.FromSeconds(_simulation.Tick * GameSimulation.FixedDeltaSeconds):mm\\:ss}] ";
+        _noticeHistory.Enqueue(elapsed + message);
+        while (_noticeHistory.Count > 3) _noticeHistory.Dequeue();
+        if (_noticeLabel is not null) _noticeLabel.Text = string.Join("\n", _noticeHistory);
     }
 
     private Control NewScreen()
     {
         _screen = new Control { Name = "Screen" };
+        _screen.Theme = CreateUiTheme();
         _screen.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
         AddChild(_screen);
         return _screen;
+    }
+
+    private static Theme CreateUiTheme()
+    {
+        var theme = new Theme
+        {
+            DefaultFont = ResourceLoader.Load<FontFile>("res://client/assets/fonts/Nunito.ttf"),
+            DefaultFontSize = 14,
+        };
+        _titleFont ??= ResourceLoader.Load<FontFile>("res://client/assets/fonts/Fraunces.ttf");
+        return theme;
     }
 
     private void ClearScreen()
@@ -1504,11 +1956,18 @@ public partial class Main : Node
         _screen?.QueueFree();
         _pauseOverlay = null;
         _settingsOverlay = null;
+        _managementOverlay = null;
+        _managementBody = null;
+        _managementTitle = null;
         _resourceLabel = null;
         _matchLabel = null;
         _selectionLabel = null;
+        _settlerLabel = null;
         _noticeLabel = null;
         _selectionActions = null;
+        _contextContent = null;
+        _buildPanel = null;
+        _selectionPanel = null;
         _minimap = null;
         _miniCells.Clear();
         _placementPreview = null;
@@ -1541,10 +2000,29 @@ public partial class Main : Node
         return panel;
     }
 
+    private static PanelContainer NewHudPanel(float width, float height)
+    {
+        var panel = new PanelContainer { CustomMinimumSize = new Vector2(width, height) };
+        var style = new StyleBoxFlat
+        {
+            BgColor = new Color("e9d8b8", 0.98f),
+            BorderColor = new Color("98764f"),
+            ContentMarginLeft = 12,
+            ContentMarginRight = 12,
+            ContentMarginTop = 10,
+            ContentMarginBottom = 10,
+        };
+        style.SetBorderWidthAll(2);
+        style.SetCornerRadiusAll(6);
+        panel.AddThemeStyleboxOverride("panel", style);
+        return panel;
+    }
+
     private static Label AddLabel(Container parent, string text, int size = 14, Color? color = null)
     {
         var label = new Label { Text = text, AutowrapMode = TextServer.AutowrapMode.WordSmart };
         label.AddThemeFontSizeOverride("font_size", size);
+        if (size >= 15 && _titleFont is not null) label.AddThemeFontOverride("font", _titleFont);
         if (color.HasValue) label.AddThemeColorOverride("font_color", color.Value);
         parent.AddChild(label);
         return label;
@@ -1561,6 +2039,16 @@ public partial class Main : Node
         button.AddThemeStyleboxOverride("focus", ButtonStyle(new Color(0, 0, 0, 0), new Color("f0d99e")));
         button.Pressed += action;
         parent.AddChild(button);
+        return button;
+    }
+
+    private static Button AddFixedButton(Container parent, string text, Action action, int width)
+    {
+        var button = AddButton(parent, text, action, width);
+        button.SizeFlagsHorizontal = Control.SizeFlags.ShrinkBegin;
+        button.SizeFlagsVertical = Control.SizeFlags.ShrinkCenter;
+        button.CustomMinimumSize = new Vector2(width, 34);
+        button.AddThemeFontSizeOverride("font_size", 12);
         return button;
     }
 

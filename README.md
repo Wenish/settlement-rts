@@ -23,7 +23,10 @@ Settlement RTS is a 3D economy-driven RTS prototype built with Godot 4.8 and C#.
 Controls: left click selects, drag selects a group, Shift adds to selection, right click
 issues a move/attack command, Shift+right-click or **Attack-move** arms attack-move,
 **X** stops selected units, **F** focuses the selection, WASD/arrows move the camera,
-wheel zooms, and middle mouse drag pans. **Esc** opens pause.
+wheel zooms, and middle mouse drag pans. With the build menu open and nothing selected,
+**1–9** choose a category and **Q W E R T Y U** choose a building; **W** then selects
+a building instead of moving the camera. **Esc** closes a window, cancels placement,
+or opens pause.
 
 The bundled macOS editor can be opened directly with:
 
@@ -50,9 +53,11 @@ dotnet build SettlementRTS.slnx --nologo
 dotnet build client/SettlementRTS.Client.csproj --nologo
 tools/godot/Godot_mono.app/Contents/MacOS/Godot --headless --editor --path . --build-solutions --quit
 tools/godot/Godot_mono.app/Contents/MacOS/Godot --headless --path . --quit-after 2
+tools/godot/Godot_mono.app/Contents/MacOS/Godot --headless --path . --script res://tests/HudSmoke.gd
 ```
 
-The final command launches the configured scene headlessly for two frames. CI runs .NET
+The launch command runs the configured scene headlessly for two frames; the smoke test
+starts a match and checks the HUD. CI runs .NET
 tests and builds on Windows, macOS, and Linux; the Godot headless build/launch runs on
 Ubuntu. See the [verification matrix](docs/PlatformSupport.md) for what has actually
 been run locally versus CI.

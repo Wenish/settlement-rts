@@ -14,7 +14,9 @@ the menu's network and Steam entries only show integration status.
 Controls: left click selects; drag selects a group; Shift+click adds selection; right click
 issues movement or attacks; Shift+right-click (or the **Attack-move** action) arms
 attack-move; **X** stops units; **F** focuses selection; WASD/arrows move the camera,
-mouse wheel zooms, middle-drag pans; **Esc** pauses.
+mouse wheel zooms, middle-drag pans. With no selection and the build menu open, **1–9**
+choose a category and **Q W E R T Y U** choose a building; **W** selects a building
+instead of moving the camera. **Esc** closes a window, cancels placement, or pauses.
 
 From a terminal, run from the repository root:
 
@@ -24,6 +26,7 @@ dotnet build SettlementRTS.slnx --nologo
 dotnet build client/SettlementRTS.Client.csproj --nologo
 tools/godot/Godot_mono.app/Contents/MacOS/Godot --headless --editor --path . --build-solutions --quit
 tools/godot/Godot_mono.app/Contents/MacOS/Godot --headless --path . --quit-after 2
+tools/godot/Godot_mono.app/Contents/MacOS/Godot --headless --path . --script res://tests/HudSmoke.gd
 ```
 
 The bundled executable path above is for macOS. On Windows/Linux use the corresponding
