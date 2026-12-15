@@ -21,6 +21,14 @@ oder in die zuständige Detail-Spezifikation übernommen.
 
 ## Entscheidungen
 
+### DD-007 – Tastenbelegung im Spiel
+- Datum: 2026-12-15
+- Status: Gültig
+- Entscheidung: Zifferntasten 1–9 wählen Kontrollgruppen, Strg+1–9 legt sie fest. Baukategorien liegen auf Q, W, E, R, T, Y, U, I, O, die Gebäude der offenen Kategorie auf A, S, D, F, G, H, J. Ist eine Armee gewählt, gelten M, A, S, H, P, F für Move, Attack, Stop, Hold, Patrol, Follow; bei einem Priester Q bis T für die Gebete; bei einem Gebäude P (Pause) und Entf (Abreissen). Shift reiht Befehle ein, R dreht die Bauvorschau, Alt+Klick setzt einen Ping. F1 öffnet das Wirtschaftsfenster, F2 das Militärfenster, Enter den Chat, Esc bricht ab bzw. öffnet das Pausenmenü. Alle Tasten sind frei belegbar.
+- Begründung: Von Claude im Auftrag des Nutzers entschieden. Die vorherige Belegung hatte Konflikte (1–9 doppelt für Kategorien und Kontrollgruppen, M und E doppelt). Kontrollgruppen auf den Zifferntasten sind für schnelles Micro am wichtigsten; das Q/A-Raster lässt sich blind greifen.
+- Betrifft: GDD §17.3, §17.7
+- Ersetzt: Tastenbelegung aus DD-004
+
 ### DD-006 – Schneller Weg in die nächste Runde
 - Datum: 2026-12-15
 - Status: Gültig
@@ -47,7 +55,7 @@ oder in die zuständige Detail-Spezifikation übernommen.
 
 ### DD-004 – Aufbau des Ingame-HUD
 - Datum: 2026-12-15
-- Status: Gültig
+- Status: Gültig (Tastenbelegung superseded by DD-007)
 - Entscheidung: Ressourcenleiste oben (Waren, Bevölkerung, freie Siedler, Spielzeit, Buttons für Wirtschaft, Militär, Chat, Menü). Minimap unten links. Unten in der Mitte ein Kontextpanel: ohne Auswahl das Baumenü, sonst Infos und Befehle zur Auswahl. Siedler-Übersicht unten rechts, Benachrichtigungen oben rechts. Grosse Werkzeuge öffnen als Fenster mit Tabs (Wirtschaft: Goods, Chains, Distribution, Tools, Workers, Storage; Militär). Das Baumenü hat neun Kategorien mit Zifferntasten 1–9: Housing (Residences), Wood (Woodcutter, Forester, Sawmill), Stone (Stonecutter, Stone Mine), Food (Fisher, Grain Farm, Mill, Bakery, Waterworks, Livestock Farm, Slaughterhouse), Mining (Coal, Iron, Gold Mine, Iron Smelter, Gold Smelter), Crafts (Tool Smith, Weapon Smith), Military (Barracks, Small Tower, Large Tower, Castle, Lookout Tower, Medical Building), Temple (Winery, Small Temple, Large Temple), Logistics (Storage Building). Gebäude im Menü haben Tasten Q bis U. Die Titelschrift ist Fraunces.
 - Begründung: Vom Nutzer an Claude delegiert mit dem Ziel maximalen Spielspasses. Das HUD lässt die Welt frei und zeigt nur Details zur aktuellen Auswahl.
 - Betrifft: GDD §17.3
