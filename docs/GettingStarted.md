@@ -4,19 +4,21 @@
 
 Use Godot 4.8 .NET (Mono), .NET SDK 10.0.400, and open the repository root containing
 `project.godot`. Wait for the solution build, then press **F5** to run the project (main
-scene `client/scenes/Main.tscn`) or **F6** to run that scene. **QUICK PLAY** starts a
+scene `client/scenes/Main.tscn`) or **F6** to run that scene. **Play** starts a
 64×64, seed 12345 human-versus-Medium-AI match.
 
-**SKIRMISH SETUP** offers 64×64 or 96×96, an integer seed, player-versus-Medium-AI,
+**Singleplayer** offers 64×64 or 96×96, an integer seed, player-versus-Medium-AI,
 local human-versus-human, or AI-versus-AI. These options create offline local simulations;
 the menu's network and Steam entries only show integration status.
 
 Controls: left click selects; drag selects a group; Shift+click adds selection; right click
 issues movement or attacks; Shift+right-click (or the **Attack-move** action) arms
-attack-move; **X** stops units; **F** focuses selection; WASD/arrows move the camera,
-mouse wheel zooms, middle-drag pans. With no selection and the build menu open, **1–9**
-choose a category and **Q W E R T Y U** choose a building; **W** selects a building
-instead of moving the camera. **Esc** closes a window, cancels placement, or pauses.
+attack-move; **S** stops units; arrow keys move the camera; mouse wheel zooms;
+middle-drag pans. WASD also moves the camera with no selection and the build menu closed.
+With no selection and the build menu open, **Q W E R T Y U I O** choose a category
+and **A S D F G H J** choose a building. **1–9** select control groups and **Ctrl+1–9**
+assign them. **F1/F2** open Economy/Military. **Esc** closes a window, cancels placement,
+or pauses.
 
 From a terminal, run from the repository root:
 

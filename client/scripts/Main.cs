@@ -45,19 +45,23 @@ public partial class Main : Node
     private int _seed = 12345;
     private int _mapSize = 64;
     private Label? _resourceLabel;
+    private HBoxContainer? _topGoods;
+    private string _topGoodsSignature = "";
     private Label? _matchLabel;
     private Label? _selectionLabel;
     private Label? _noticeLabel;
+    private VBoxContainer? _noticeCards;
     private Label? _settlerLabel;
     private VBoxContainer? _selectionActions;
     private VBoxContainer? _contextContent;
     private PanelContainer? _buildPanel;
     private PanelContainer? _selectionPanel;
     private Control? _managementOverlay;
-    private Label? _managementBody;
+    private Control? _managementBody;
     private Label? _managementTitle;
     private int _managementTab;
     private int _managementRefreshTick = -1;
+    private string? _managementGoodsSignature;
     private bool _buildMenuOpen = true;
     private readonly Queue<string> _noticeHistory = new();
     private GridContainer? _minimap;
@@ -65,6 +69,7 @@ public partial class Main : Node
     private Control? _settingsOverlay;
     private bool _fullscreen;
     private bool _attackMoveArmed;
+    private readonly Dictionary<int, List<int>> _controlGroups = new();
     private bool _draggingCamera;
     private bool _selecting;
     private Vector2 _selectionStart;
@@ -88,76 +93,7 @@ public partial class Main : Node
 
     public override void _Ready() => ShowMainMenu();
 
-    private void ShowMainMenu()
-    {
-        ClearScreen();
-        _simulation = null;
-        var root = NewScreen();
-        var center = new CenterContainer();
-        center.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
-        root.AddChild(center);
-        var panel = NewPanel(460, 540);
-        center.AddChild(panel);
-        var content = new VBoxContainer { Alignment = BoxContainer.AlignmentMode.Center };
-        content.AddThemeConstantOverride("separation", 12);
-        panel.AddChild(content);
-        AddLabel(content, "SETTLEMENT RTS", 32, new Color("e8c98d"));
-        AddLabel(content, "Build an economy. Command your army.", 16);
-        AddButton(content, "QUICK PLAY", () => StartMatch(MatchFactory.CreateHumanVsAi(_seed, _mapSize, _mapSize)));
-        AddButton(content, "SKIRMISH SETUP", ShowSkirmishSetup);
-        AddButton(content, "SETTINGS", ShowSettings);
-        AddButton(content, "NETWORK INTEGRATION STATUS", () =>
-            SetNotice("Development TCP transport is available at the transport boundary; game-session UI wiring is pending."));
-        AddButton(content, "STEAM LOBBIES — NATIVE RUNTIME REQUIRED", () =>
-            SetNotice("Steam lobby boundary is scaffolded (App ID 480); native Steam multiplayer is not implemented or verified."));
-        AddButton(content, "QUIT", () => GetTree().Quit());
-        var footer = AddLabel(content, "Offline skirmish is ready to play", 13, new Color("aab6ab"));
-        footer.HorizontalAlignment = HorizontalAlignment.Center;
-    }
-
-    private void ShowSkirmishSetup()
-    {
-        ClearScreen();
-        var root = NewScreen();
-        var center = new CenterContainer();
-        center.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
-        root.AddChild(center);
-        var panel = NewPanel(520, 530);
-        center.AddChild(panel);
-        var content = new VBoxContainer();
-        content.AddThemeConstantOverride("separation", 10);
-        panel.AddChild(content);
-        AddLabel(content, "SKIRMISH CONFIGURATION", 26, new Color("e8c98d"));
-        AddLabel(content, "Map size");
-        var mapOptions = new OptionButton();
-        mapOptions.AddItem("64 × 64");
-        mapOptions.AddItem("96 × 96");
-        mapOptions.Selected = _mapSize == 64 ? 0 : 1;
-        mapOptions.ItemSelected += index => _mapSize = index == 0 ? 64 : 96;
-        content.AddChild(mapOptions);
-        AddLabel(content, "Match type");
-        var mode = new OptionButton();
-        mode.AddItem("Player vs Medium AI");
-        mode.AddItem("Local human vs human");
-        mode.AddItem("AI vs AI — watch");
-        content.AddChild(mode);
-        AddLabel(content, "Seed (integer)");
-        var seed = new SpinBox { MinValue = 0, MaxValue = int.MaxValue, Value = _seed, Step = 1 };
-        seed.ValueChanged += value => _seed = (int)value;
-        content.AddChild(seed);
-        AddLabel(content, "AI difficulty: Medium (available)");
-        AddButton(content, "START SKIRMISH", () =>
-        {
-            var simulation = mode.Selected switch
-            {
-                1 => MatchFactory.CreateHumanVsHuman(_seed, _mapSize, _mapSize),
-                2 => MatchFactory.CreateAiVsAi(_seed, _mapSize, _mapSize),
-                _ => MatchFactory.CreateHumanVsAi(_seed, _mapSize, _mapSize),
-            };
-            StartMatch(simulation);
-        });
-        AddButton(content, "BACK", ShowMainMenu);
-    }
+    private void ShowMainMenu() => ShowDesignedMainMenu();
 
     private void StartMatch(GameSimulation simulation)
     {
@@ -261,6 +197,268 @@ public partial class Main : Node
             });
             _world.AddChild(patch);
         }
+    }
+
+    private VBoxContainer? ManagementBodyContainer()
+        => _managementBody as VBoxContainer;
+
+    private void ClearManagementBody()
+    {
+        if (ManagementBodyContainer() is not { } body) return;
+        foreach (var child in body.GetChildren()) child.QueueFree();
+    }
+
+    private void SetManagementText(string text)
+    {
+        ClearManagementBody();
+        if (ManagementBodyContainer() is not { } body) return;
+        AddLabel(body, text, 13, new Color("463b2b"));
+    }
+
+    private void BuildGoodsGrid(Dictionary<ResourceType, int> goods)
+    {
+        ClearManagementBody();
+        if (ManagementBodyContainer() is not { } body) return;
+        var grid = new GridContainer { Columns = 2 };
+        grid.AddThemeConstantOverride("h_separation", 10);
+        grid.AddThemeConstantOverride("v_separation", 6);
+        grid.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+        body.AddChild(grid);
+        var featured = new[]
+        {
+            ResourceType.Logs, ResourceType.Planks, ResourceType.Stone, ResourceType.Grain,
+            ResourceType.Flour, ResourceType.Bread, ResourceType.Fish, ResourceType.Meat,
+            ResourceType.Coal, ResourceType.IronOre, ResourceType.IronBars, ResourceType.Tools,
+        };
+        var extra = goods.Where(pair => pair.Value > 0 && !featured.Contains(pair.Key))
+            .OrderBy(pair => pair.Key).ToArray();
+        var columns = new[]
+        {
+            featured.Take(6).Select(type => KeyValuePair.Create(type, goods.GetValueOrDefault(type)))
+                .Concat(extra.Take((extra.Length + 1) / 2)).ToArray(),
+            featured.Skip(6).Select(type => KeyValuePair.Create(type, goods.GetValueOrDefault(type)))
+                .Concat(extra.Skip((extra.Length + 1) / 2)).ToArray(),
+        };
+        for (var column = 0; column < 2; column++)
+        {
+            var columnBox = new VBoxContainer();
+            columnBox.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+            columnBox.AddThemeConstantOverride("separation", 5);
+            var heading = new HBoxContainer();
+            heading.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+            heading.CustomMinimumSize = new Vector2(300, 26);
+            columnBox.AddChild(heading);
+            var goodHeading = AddLabel(heading, "Good", 11, new Color("704b35"));
+            goodHeading.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+            foreach (var headingText in new[] { "Stock", "Made", "Used" })
+            {
+                var headingLabel = AddLabel(heading, headingText, 11,
+                    headingText == "Made" ? new Color("70753a") :
+                    headingText == "Used" ? new Color("c85b53") : new Color("704b35"));
+                headingLabel.CustomMinimumSize = new Vector2(48, 24);
+                headingLabel.HorizontalAlignment = HorizontalAlignment.Right;
+                headingLabel.SizeFlagsHorizontal = Control.SizeFlags.ShrinkEnd;
+                headingLabel.SizeFlagsVertical = Control.SizeFlags.ShrinkCenter;
+                headingLabel.ClipText = true;
+            }
+            foreach (var pair in columns[column])
+            {
+                var card = new PanelContainer();
+                card.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+                card.CustomMinimumSize = new Vector2(300, 48);
+                var style = new StyleBoxFlat
+                {
+                    BgColor = new Color("fff8e8"),
+                    BorderColor = new Color("d6c6a5"),
+                    ContentMarginLeft = 8,
+                    ContentMarginRight = 8,
+                    ContentMarginTop = 5,
+                    ContentMarginBottom = 5,
+                };
+                style.SetBorderWidthAll(1);
+                style.SetCornerRadiusAll(7);
+                card.AddThemeStyleboxOverride("panel", style);
+                var row = new HBoxContainer();
+                row.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+                card.AddChild(row);
+                var icon = AddResourceShape(pair.Key);
+                icon.SizeFlagsHorizontal = Control.SizeFlags.ShrinkCenter;
+                icon.SizeFlagsVertical = Control.SizeFlags.ShrinkCenter;
+                row.AddChild(icon);
+                var name = AddLabel(row, pair.Key.ToString(), 13, new Color("463b2b"));
+                name.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+                name.SizeFlagsVertical = Control.SizeFlags.ShrinkCenter;
+                name.ClipText = true;
+                name.CustomMinimumSize = new Vector2(0, 20);
+                var stock = AddLabel(row, pair.Value.ToString(), 14,
+                    pair.Value == 0 ? new Color("c85b53") : new Color("463b2b"));
+                stock.CustomMinimumSize = new Vector2(48, 24);
+                stock.HorizontalAlignment = HorizontalAlignment.Right;
+                stock.SizeFlagsHorizontal = Control.SizeFlags.ShrinkEnd;
+                stock.SizeFlagsVertical = Control.SizeFlags.ShrinkCenter;
+                var made = AddLabel(row, "—", 12, new Color("70753a"));
+                made.CustomMinimumSize = new Vector2(48, 24);
+                made.HorizontalAlignment = HorizontalAlignment.Right;
+                made.SizeFlagsHorizontal = Control.SizeFlags.ShrinkEnd;
+                var used = AddLabel(row, "—", 12, new Color("c85b53"));
+                used.CustomMinimumSize = new Vector2(48, 24);
+                used.HorizontalAlignment = HorizontalAlignment.Right;
+                used.SizeFlagsHorizontal = Control.SizeFlags.ShrinkEnd;
+                columnBox.AddChild(card);
+            }
+            grid.AddChild(columnBox);
+        }
+        if (goods.Count == 0)
+            AddLabel(body, "No stored goods.", 13, new Color("704b35"));
+    }
+
+    private void BuildChains(Entity[] owned)
+    {
+        ClearManagementBody();
+        if (ManagementBodyContainer() is not { } body) return;
+        var tabs = new HBoxContainer();
+        tabs.AddThemeConstantOverride("separation", 4);
+        body.AddChild(tabs);
+        foreach (var name in new[] { "Bread", "Meat", "Tools", "Weapons", "Mana" })
+        {
+            var tab = AddButton(tabs, name, () => { }, 0);
+            tab.CustomMinimumSize = new Vector2(0, 34);
+            tab.AddThemeFontSizeOverride("font_size", 12);
+            tab.Disabled = true;
+            tab.TooltipText = "Chain filtering is not implemented.";
+        }
+        var chain = new HBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+        chain.AddThemeConstantOverride("separation", 12);
+        body.AddChild(chain);
+        var chainEntities = owned.Where(entity => BuildingDefinitions.All.TryGetValue(entity.Kind, out var def) && def.Recipes.Count > 0)
+            .Take(6).ToArray();
+        if (chainEntities.Length == 0)
+        {
+            SetManagementText("No production chains are currently available.");
+            return;
+        }
+        foreach (var entity in chainEntities)
+        {
+            var def = BuildingDefinitions.All[entity.Kind];
+            var card = new PanelContainer { CustomMinimumSize = new Vector2(150, 110) };
+            var style = new StyleBoxFlat
+            {
+                BgColor = new Color("fff8e8"),
+                BorderColor = entity.IsEnabled ? new Color("c8bda5") : new Color("c85b53"),
+                ContentMarginLeft = 8,
+                ContentMarginRight = 8,
+                ContentMarginTop = 8,
+                ContentMarginBottom = 8,
+            };
+            style.SetBorderWidthAll(1);
+            style.SetCornerRadiusAll(9);
+            card.AddThemeStyleboxOverride("panel", style);
+            var cardContent = new VBoxContainer();
+            card.AddChild(cardContent);
+            cardContent.AddChild(AddBuildingIllustration(entity.Kind));
+            AddLabel(cardContent, def.DisplayName, 13, new Color("463b2b")).HorizontalAlignment = HorizontalAlignment.Center;
+            AddLabel(cardContent, $"{entity.AssignedWorkerIds.Count} assigned  {entity.ProductionProgress:P0}", 11,
+                entity.IsEnabled ? new Color("704b35") : new Color("c85b53")).HorizontalAlignment = HorizontalAlignment.Center;
+            chain.AddChild(card);
+        }
+    }
+
+    private void BuildMilitaryForces(Entity[] forces)
+    {
+        ClearManagementBody();
+        if (ManagementBodyContainer() is not { } body) return;
+        var columns = new HBoxContainer();
+        columns.AddThemeConstantOverride("separation", 10);
+        columns.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+        body.AddChild(columns);
+
+        var troops = MilitaryColumn("Troops");
+        columns.AddChild(troops);
+        foreach (var kind in new[] { EntityKind.Swordsman, EntityKind.Archer, EntityKind.Medic, EntityKind.Priest })
+        {
+            var count = forces.Count(entity => entity.Kind == kind);
+            var row = AddMilitaryRow(kind.ToString(), count);
+            troops.AddChild(row);
+        }
+
+        var recruit = MilitaryColumn("Recruit");
+        columns.AddChild(recruit);
+        AddLabel(recruit, "Recruitment", 14, new Color("704b35"));
+        AddLabel(recruit, "Select a Barracks to recruit Swordsmen or Archers.", 12, new Color("655744"));
+        var disabledRecruit = AddButton(recruit, "Recruit controls unavailable here", () =>
+            SetNotice("Recruitment is available only through a selected Barracks."), 0);
+        disabledRecruit.Disabled = true;
+
+        var towers = MilitaryColumn("Towers");
+        columns.AddChild(towers);
+        foreach (var tower in _simulation!.Entities.Values.Where(entity => entity.OwnerPlayerId == LocalPlayerId &&
+                     entity.Kind is EntityKind.SmallTower or EntityKind.LargeTower or EntityKind.Castle).OrderBy(entity => entity.Id))
+            AddLabel(towers, $"{DisplayEntityName(tower)}  {tower.Health}/{tower.MaxHealth}", 12, new Color("463b2b"));
+        if (!towers.GetChildren().OfType<Label>().Any()) AddLabel(towers, "No towers", 12, new Color("655744"));
+    }
+
+    private VBoxContainer MilitaryColumn(string title)
+    {
+        var column = new VBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+        column.CustomMinimumSize = new Vector2(220, 0);
+        column.AddThemeConstantOverride("separation", 6);
+        AddLabel(column, title, 18, new Color("704b35"));
+        return column;
+    }
+
+    private PanelContainer AddMilitaryRow(string name, int count)
+    {
+        var row = new PanelContainer { CustomMinimumSize = new Vector2(220, 52) };
+        var style = new StyleBoxFlat
+        {
+            BgColor = new Color("fff8e8"),
+            BorderColor = new Color("c8bda5"),
+            ContentMarginLeft = 8,
+            ContentMarginRight = 8,
+            ContentMarginTop = 6,
+            ContentMarginBottom = 6,
+        };
+        style.SetBorderWidthAll(1);
+        style.SetCornerRadiusAll(8);
+        row.AddThemeStyleboxOverride("panel", style);
+        var h = new HBoxContainer();
+        row.AddChild(h);
+        AddLabel(h, name, 13, new Color("463b2b")).SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+        AddLabel(h, count.ToString(), 14, new Color("463b2b"));
+        return row;
+    }
+
+    private void BuildMilitaryBuildings(Entity[] buildings)
+    {
+        ClearManagementBody();
+        if (ManagementBodyContainer() is not { } body) return;
+        var grid = new GridContainer { Columns = 2 };
+        grid.AddThemeConstantOverride("h_separation", 8);
+        grid.AddThemeConstantOverride("v_separation", 8);
+        body.AddChild(grid);
+        foreach (var building in buildings)
+        {
+            var card = new PanelContainer { CustomMinimumSize = new Vector2(300, 70) };
+            var style = new StyleBoxFlat
+            {
+                BgColor = new Color("fff8e8"),
+                BorderColor = building.Health < building.MaxHealth * 0.5 ? new Color("c85b53") : new Color("c8bda5"),
+                ContentMarginLeft = 8,
+                ContentMarginRight = 8,
+                ContentMarginTop = 6,
+                ContentMarginBottom = 6,
+            };
+            style.SetBorderWidthAll(1);
+            style.SetCornerRadiusAll(8);
+            card.AddThemeStyleboxOverride("panel", style);
+            var content = new VBoxContainer();
+            card.AddChild(content);
+            AddLabel(content, DisplayEntityName(building), 14, new Color("463b2b"));
+            AddLabel(content, $"{building.Health}/{building.MaxHealth} HP", 12, new Color("704b35"));
+            grid.AddChild(card);
+        }
+        if (buildings.Length == 0)
+            SetManagementText("No military buildings are owned.");
     }
 
     private string DescribeEntityDetails(Entity entity)
@@ -387,8 +585,10 @@ public partial class Main : Node
         var root = NewScreen();
         _noticeHistory.Clear();
         var viewportSize = GetViewport().GetVisibleRect().Size;
-        var sidePanelWidth = Math.Clamp((viewportSize.X - 712f) / 2f, 180f, 240f);
-        var contextWidth = Math.Min(660f, Math.Max(500f, viewportSize.X - 2 * sidePanelWidth - 52f));
+        var sidePanelWidth = Math.Clamp((viewportSize.X - 712f) / 2f, 180f, 290f);
+        var contextWidth = Math.Clamp(viewportSize.X - 2 * sidePanelWidth - 52f, 500f, 1000f);
+        var bottomHeight = Math.Clamp(viewportSize.Y * 0.232f, 210f, 250f);
+        var bottomTop = -12f - bottomHeight;
 
         var top = NewHudPanel(0, 70);
         top.AnchorLeft = 0; top.AnchorTop = 0; top.AnchorRight = 1; top.AnchorBottom = 0;
@@ -397,36 +597,39 @@ public partial class Main : Node
         topRow.AddThemeConstantOverride("separation", 8);
         top.AddChild(topRow);
         _resourceLabel = AddLabel(topRow, "", 13, new Color("463b2b"));
-        _resourceLabel.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+        _resourceLabel.SizeFlagsHorizontal = Control.SizeFlags.ShrinkBegin;
         _resourceLabel.SizeFlagsVertical = Control.SizeFlags.ShrinkCenter;
         _resourceLabel.AutowrapMode = TextServer.AutowrapMode.Off;
-        _resourceLabel.ClipText = true;
+        _resourceLabel.Visible = false;
         _resourceLabel.TooltipText = "Settlement-wide goods totals. Economy lists every good.";
+        _topGoods = new HBoxContainer();
+        _topGoods.AddThemeConstantOverride("separation", 5);
+        _topGoods.SizeFlagsHorizontal = Control.SizeFlags.ShrinkCenter;
+        _topGoods.SizeFlagsVertical = Control.SizeFlags.ShrinkCenter;
+        topRow.AddChild(_topGoods);
         _matchLabel = AddLabel(topRow, "", 14, new Color("463b2b"));
         _matchLabel.SizeFlagsHorizontal = Control.SizeFlags.ShrinkBegin;
         _matchLabel.SizeFlagsVertical = Control.SizeFlags.ShrinkCenter;
         _matchLabel.AutowrapMode = TextServer.AutowrapMode.Off;
-        _matchLabel.ClipText = true;
-        AddFixedButton(topRow, "Economy", () => OpenManagementWindow(false), 82);
-        AddFixedButton(topRow, "Military", () => OpenManagementWindow(true), 82);
+        topRow.AddChild(new Control { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill });
+        AddFixedButton(topRow, "Economy F1", () => OpenManagementWindow(false), 96);
+        AddFixedButton(topRow, "Military F2", () => OpenManagementWindow(true), 96);
         AddFixedButton(topRow, "Build", ShowConstructionMenu, 58);
         AddFixedButton(topRow, "Chat", () => SetNotice("Team chat is not available in this offline match."), 58);
         AddFixedButton(topRow, "Menu", TogglePause, 58);
         root.AddChild(top);
 
-        var notice = NewHudPanel(340, 82);
+        var notice = new VBoxContainer { MouseFilter = Control.MouseFilterEnum.Ignore };
         notice.AnchorLeft = 1; notice.AnchorTop = 0; notice.AnchorRight = 1; notice.AnchorBottom = 0;
-        notice.OffsetLeft = -352; notice.OffsetTop = 90; notice.OffsetRight = -12; notice.OffsetBottom = 172;
-        var noticeContent = new VBoxContainer();
-        notice.AddChild(noticeContent);
-        AddLabel(noticeContent, "Recent", 13, new Color("704b35"));
-        _noticeLabel = AddLabel(noticeContent, "", 13, new Color("463b2b"));
-        _noticeLabel.AutowrapMode = TextServer.AutowrapMode.Word;
+        notice.OffsetLeft = -372; notice.OffsetTop = 90; notice.OffsetRight = -12; notice.OffsetBottom = 244;
+        _noticeCards = notice;
+        _noticeCards.AddThemeConstantOverride("separation", 5);
         root.AddChild(notice);
 
-        var mapPanel = NewHudPanel(sidePanelWidth, 160);
+        var mapSize = Math.Clamp(viewportSize.Y * 0.268f, 160f, 290f);
+        var mapPanel = NewHudPanel(sidePanelWidth, mapSize);
         mapPanel.AnchorLeft = 0; mapPanel.AnchorTop = 1; mapPanel.AnchorRight = 0; mapPanel.AnchorBottom = 1;
-        mapPanel.OffsetLeft = 12; mapPanel.OffsetTop = -172; mapPanel.OffsetRight = 12 + sidePanelWidth; mapPanel.OffsetBottom = -12;
+        mapPanel.OffsetLeft = 12; mapPanel.OffsetTop = -12f - mapSize; mapPanel.OffsetRight = 12 + sidePanelWidth; mapPanel.OffsetBottom = -12;
         var mapBox = new VBoxContainer();
         mapPanel.AddChild(mapBox);
         AddLabel(mapBox, "Map", 15, new Color("704b35"));
@@ -437,16 +640,18 @@ public partial class Main : Node
         root.AddChild(mapPanel);
         for (var i = 0; i < 64; i++)
         {
-            var cell = new Button { Text = "", CustomMinimumSize = new Vector2(22, 12), FocusMode = Control.FocusModeEnum.None, MouseDefaultCursorShape = Control.CursorShape.PointingHand };
+            var cell = new Button { Text = "", CustomMinimumSize = new Vector2(12, 12),
+                SizeFlagsHorizontal = Control.SizeFlags.ExpandFill, SizeFlagsVertical = Control.SizeFlags.ExpandFill,
+                FocusMode = Control.FocusModeEnum.None, MouseDefaultCursorShape = Control.CursorShape.PointingHand };
             var index = i;
             cell.Pressed += () => CenterCameraOnMapCell(index);
             _minimap.AddChild(cell);
             _miniCells.Add(cell);
         }
 
-        _buildPanel = NewHudPanel(contextWidth, 232);
+        _buildPanel = NewHudPanel(contextWidth, bottomHeight);
         _buildPanel.AnchorLeft = 0.5f; _buildPanel.AnchorTop = 1; _buildPanel.AnchorRight = 0.5f; _buildPanel.AnchorBottom = 1;
-        _buildPanel.OffsetLeft = -contextWidth / 2; _buildPanel.OffsetTop = -244;
+        _buildPanel.OffsetLeft = -contextWidth / 2; _buildPanel.OffsetTop = bottomTop;
         _buildPanel.OffsetRight = contextWidth / 2; _buildPanel.OffsetBottom = -12;
         _contextContent = new VBoxContainer();
         _contextContent.AddThemeConstantOverride("separation", 5);
@@ -454,9 +659,9 @@ public partial class Main : Node
         root.AddChild(_buildPanel);
         BuildConstructionMenu();
 
-        _selectionPanel = NewHudPanel(contextWidth, 232);
+        _selectionPanel = NewHudPanel(contextWidth, bottomHeight);
         _selectionPanel.AnchorLeft = 0.5f; _selectionPanel.AnchorTop = 1; _selectionPanel.AnchorRight = 0.5f; _selectionPanel.AnchorBottom = 1;
-        _selectionPanel.OffsetLeft = -contextWidth / 2; _selectionPanel.OffsetTop = -244;
+        _selectionPanel.OffsetLeft = -contextWidth / 2; _selectionPanel.OffsetTop = bottomTop;
         _selectionPanel.OffsetRight = contextWidth / 2; _selectionPanel.OffsetBottom = -12;
         var selectionContent = new VBoxContainer();
         _selectionPanel.AddChild(selectionContent);
@@ -467,9 +672,9 @@ public partial class Main : Node
         root.AddChild(_selectionPanel);
         _selectionPanel.Visible = false;
 
-        var settlers = NewHudPanel(sidePanelWidth, 148);
+        var settlers = NewHudPanel(sidePanelWidth, bottomHeight);
         settlers.AnchorLeft = 1; settlers.AnchorTop = 1; settlers.AnchorRight = 1; settlers.AnchorBottom = 1;
-        settlers.OffsetLeft = -12 - sidePanelWidth; settlers.OffsetTop = -160;
+        settlers.OffsetLeft = -12 - sidePanelWidth; settlers.OffsetTop = bottomTop;
         settlers.OffsetRight = -12; settlers.OffsetBottom = -12;
         var settlerContent = new VBoxContainer();
         settlers.AddChild(settlerContent);
@@ -483,41 +688,115 @@ public partial class Main : Node
     {
         if (_contextContent is null) return;
         foreach (var child in _contextContent.GetChildren()) child.QueueFree();
-        AddLabel(_contextContent, "Construction", 17, new Color("704b35"));
-        AddLabel(_contextContent, "Choose a trade, then a building. Q W E R T Y U place from the list.", 11,
-            new Color("655744"));
+        AddLabel(_contextContent, "Construction", 19, new Color("704b35"));
         var categories = new HBoxContainer();
-        categories.AddThemeConstantOverride("separation", 3);
+        categories.AddThemeConstantOverride("separation", 4);
         _contextContent.AddChild(categories);
+        var categoryKeys = new[] { "Q", "W", "E", "R", "T", "Y", "U", "I", "O" };
         for (var index = 0; index < BuildCategories.Length; index++)
         {
             var categoryIndex = index;
-            var button = AddButton(categories, $"{index + 1} {BuildCategories[index].Name}",
+            var button = AddButton(categories, $"{categoryKeys[index]}  {BuildCategories[index].Name}",
                 () => SelectBuildCategory(categoryIndex), 0);
             button.ClipText = true;
             button.TooltipText = BuildCategories[index].Name;
-            button.CustomMinimumSize = new Vector2(0, 30);
-            button.AddThemeFontSizeOverride("font_size", 11);
+            button.CustomMinimumSize = new Vector2(0, 34);
+            button.AddThemeFontSizeOverride("font_size", 12);
+            if (index == _buildCategory)
+            {
+                button.AddThemeStyleboxOverride("normal", ButtonStyle(new Color("c49a3a"), new Color("70562a")));
+                button.AddThemeColorOverride("font_color", new Color("fff6d8"));
+            }
         }
 
         var choices = new HBoxContainer();
-        choices.AddThemeConstantOverride("separation", 5);
+        choices.AddThemeConstantOverride("separation", 6);
+        choices.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
         _contextContent.AddChild(choices);
         var listed = BuildCategories[_buildCategory].Buildings
             .Where(kind => BuildingDefinitions.All.ContainsKey(kind)).Take(7).ToArray();
+        var viewportWidth = GetViewport().GetVisibleRect().Size.X;
+        var sideWidth = Math.Clamp((viewportWidth - 712f) / 2f, 180f, 290f);
+        var panelWidth = Math.Clamp(viewportWidth - 2 * sideWidth - 52f, 500f, 1000f);
+        var cardWidth = Math.Clamp((panelWidth - 56f) / 7f, 68f, 128f);
         for (var index = 0; index < listed.Length; index++)
         {
             var kind = listed[index];
             var definition = BuildingDefinitions.All[kind];
-            var key = new[] { "Q", "W", "E", "R", "T", "Y", "U" }[index];
-            var cost = string.Join(", ", definition.ConstructionCosts.OrderBy(pair => pair.Key)
-                .Select(pair => $"{pair.Value} {pair.Key}"));
-            var label = $"{key}  {definition.DisplayName}\n{cost}";
-            var button = AddButton(choices, label, () => ArmBuildingPlacement(kind), 0);
-            button.ClipText = true;
-            button.CustomMinimumSize = new Vector2(0, 56);
-            button.AddThemeFontSizeOverride("font_size", 10);
-            button.TooltipText = $"{definition.DisplayName}\n{cost}\n{definition.FootprintWidth} by {definition.FootprintHeight}";
+            var key = new[] { "A", "S", "D", "F", "G", "H", "J" }[index];
+            var card = new PanelContainer { CustomMinimumSize = new Vector2(cardWidth, 112) };
+            var cardStyle = new StyleBoxFlat
+            {
+                BgColor = new Color("fff8e8"),
+                BorderColor = new Color("c8bda5"),
+                ContentMarginLeft = 6,
+                ContentMarginRight = 6,
+                ContentMarginTop = 5,
+                ContentMarginBottom = 5,
+            };
+            cardStyle.SetBorderWidthAll(1);
+            cardStyle.SetCornerRadiusAll(9);
+            card.AddThemeStyleboxOverride("panel", cardStyle);
+
+            var button = new Button
+            {
+                Text = "",
+                CustomMinimumSize = new Vector2(cardWidth - 12f, 100),
+                Flat = true,
+                MouseDefaultCursorShape = Control.CursorShape.PointingHand,
+            };
+            button.Pressed += () => ArmBuildingPlacement(kind);
+            button.AddThemeStyleboxOverride("normal", ButtonStyle(new Color(0, 0, 0, 0), new Color(0, 0, 0, 0)));
+            button.AddThemeStyleboxOverride("hover", ButtonStyle(new Color("fff3b0", 0.55f), new Color("b78d34")));
+            card.AddChild(button);
+
+            var content = new VBoxContainer();
+            content.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
+            content.MouseFilter = Control.MouseFilterEnum.Ignore;
+            content.AddThemeConstantOverride("separation", 2);
+            button.AddChild(content);
+            var top = new HBoxContainer();
+            top.MouseFilter = Control.MouseFilterEnum.Ignore;
+            content.AddChild(top);
+            var illustration = AddBuildingIllustration(kind);
+            illustration.CustomMinimumSize = new Vector2(Math.Min(60, cardWidth - 36), 48);
+            illustration.Scale = new Vector2(illustration.CustomMinimumSize.X / 74f, 1);
+            illustration.SizeFlagsVertical = Control.SizeFlags.ShrinkCenter;
+            top.AddChild(illustration);
+            var keycap = AddLabel(top, key, 12, new Color("463b2b"));
+            keycap.SizeFlagsVertical = Control.SizeFlags.ShrinkCenter;
+            keycap.HorizontalAlignment = HorizontalAlignment.Right;
+            keycap.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+            keycap.AddThemeStyleboxOverride("normal", KeycapStyle());
+            var name = AddLabel(content, definition.DisplayName, 12, new Color("463b2b"));
+            name.HorizontalAlignment = HorizontalAlignment.Center;
+            name.ClipText = true;
+            name.CustomMinimumSize = new Vector2(0, 20);
+            name.SizeFlagsVertical = Control.SizeFlags.ShrinkCenter;
+
+            var costs = new HBoxContainer { Alignment = BoxContainer.AlignmentMode.Center };
+            costs.MouseFilter = Control.MouseFilterEnum.Ignore;
+            costs.AddThemeConstantOverride("separation", 5);
+            content.AddChild(costs);
+            foreach (var pair in definition.ConstructionCosts.OrderBy(pair => pair.Key).Take(3))
+            {
+                var costItem = new HBoxContainer();
+                costItem.MouseFilter = Control.MouseFilterEnum.Ignore;
+                costItem.AddThemeConstantOverride("separation", 2);
+                costItem.SizeFlagsHorizontal = Control.SizeFlags.ShrinkCenter;
+                costItem.SizeFlagsVertical = Control.SizeFlags.ShrinkCenter;
+                costItem.AddChild(AddResourceShape(pair.Key));
+                var costLabel = AddLabel(costItem, pair.Value.ToString(), 11, new Color("704b35"));
+                costLabel.SizeFlagsHorizontal = Control.SizeFlags.ShrinkCenter;
+                costLabel.SizeFlagsVertical = Control.SizeFlags.ShrinkCenter;
+                costLabel.VerticalAlignment = VerticalAlignment.Center;
+                costLabel.CustomMinimumSize = new Vector2(0, 24);
+                costs.AddChild(costItem);
+            }
+            button.TooltipText = $"{definition.DisplayName}\n" +
+                string.Join(", ", definition.ConstructionCosts.Select(pair => $"{pair.Value} {pair.Key}")) +
+                $"\nFootprint {definition.FootprintWidth} by {definition.FootprintHeight}";
+            choices.AddChild(card);
         }
         var footer = new HBoxContainer();
         _contextContent.AddChild(footer);
@@ -562,16 +841,30 @@ public partial class Main : Node
         var center = new CenterContainer();
         center.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
         overlay.AddChild(center);
-        var panel = NewHudPanel(700, 500);
+        var viewportSize = GetViewport().GetVisibleRect().Size;
+        var windowWidth = Math.Clamp(viewportSize.X * 0.73f, 700f, 1400f);
+        var windowHeight = Math.Clamp(viewportSize.Y * 0.72f, 420f, 620f);
+        var panel = NewHudPanel(windowWidth, windowHeight);
         center.AddChild(panel);
         var content = new VBoxContainer();
         content.AddThemeConstantOverride("separation", 8);
         panel.AddChild(content);
         var header = new HBoxContainer();
         content.AddChild(header);
-        _managementTitle = AddLabel(header, military ? "Military" : "Economy", 22, new Color("704b35"));
+        var ribbon = new CenterContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+        header.AddChild(ribbon);
+        var ribbonPanel = new PanelContainer { CustomMinimumSize = new Vector2(260, 48) };
+        var ribbonStyle = new StyleBoxFlat { BgColor = new Color("b84e3d"), BorderColor = new Color("8f3f32") };
+        ribbonStyle.SetBorderWidthAll(1);
+        ribbonStyle.SetCornerRadiusAll(4);
+        ribbonPanel.AddThemeStyleboxOverride("panel", ribbonStyle);
+        ribbon.AddChild(ribbonPanel);
+        _managementTitle = AddLabel(ribbonPanel, military ? "Military" : "Economy", 24, new Color("fff3ce"));
+        _managementTitle.HorizontalAlignment = HorizontalAlignment.Center;
         _managementTitle.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
-        AddButton(header, "Close", CloseManagementWindow, 90);
+        var close = AddFixedButton(header, "X", CloseManagementWindow, 38);
+        close.CustomMinimumSize = new Vector2(38, 38);
+        close.AddThemeFontSizeOverride("font_size", 18);
 
         var tabs = new HBoxContainer();
         tabs.AddThemeConstantOverride("separation", 3);
@@ -585,20 +878,35 @@ public partial class Main : Node
             var button = AddButton(tabs, tabNames[index], () =>
             {
                 _managementTab = tabIndex;
+                _managementGoodsSignature = null;
+                for (var i = 0; i < tabs.GetChildCount(); i++)
+                    StyleManagementTab(tabs.GetChild<Button>(i), i == tabIndex);
                 RefreshManagementBody(military);
             }, 0);
-            button.AddThemeFontSizeOverride("font_size", 11);
+            button.CustomMinimumSize = new Vector2(0, 38);
+            button.AddThemeFontSizeOverride("font_size", 12);
+            StyleManagementTab(button, index == _managementTab);
         }
 
         var scroll = new ScrollContainer { SizeFlagsVertical = Control.SizeFlags.ExpandFill };
         content.AddChild(scroll);
-        _managementBody = AddLabel(scroll, "", 13, new Color("463b2b"));
-        _managementBody.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
-        _managementBody.SizeFlagsVertical = Control.SizeFlags.ExpandFill;
+        var body = new VBoxContainer();
+        body.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+        body.AddThemeConstantOverride("separation", 6);
+        scroll.AddChild(body);
+        _managementBody = body;
         var footer = AddLabel(content, "Match time follows simulation ticks. Unsupported controls are not shown.", 10,
             new Color("655744"));
         footer.HorizontalAlignment = HorizontalAlignment.Right;
         RefreshManagementBody(military);
+    }
+
+    private static void StyleManagementTab(Button button, bool active)
+    {
+        button.AddThemeStyleboxOverride("normal", active
+            ? ButtonStyle(new Color("c85b53"), new Color("9f4a40"))
+            : ButtonStyle(new Color("f1dfb9"), new Color("c9b58a")));
+        button.AddThemeColorOverride("font_color", active ? Colors.White : new Color("704b35"));
     }
 
     private void CloseManagementWindow()
@@ -607,6 +915,7 @@ public partial class Main : Node
         _managementOverlay = null;
         _managementBody = null;
         _managementTitle = null;
+        _managementGoodsSignature = null;
     }
 
     private void RefreshManagementBody(bool military)
@@ -619,24 +928,13 @@ public partial class Main : Node
             if (_managementTab == 0)
             {
                 var forces = owned.Where(entity => UnitDefinitions.All.ContainsKey(entity.Kind)).ToArray();
-                var lines = new List<string>
-                {
-                    $"Units in the field: {forces.Length}",
-                    $"Swordsmen: {forces.Count(entity => entity.Kind == EntityKind.Swordsman)}",
-                    $"Archers: {forces.Count(entity => entity.Kind == EntityKind.Archer)}",
-                    $"Other specialists: {forces.Count(entity => entity.Kind is not EntityKind.Swordsman and not EntityKind.Archer)}",
-                    "",
-                    "Select units and right-click the map to move. G arms attack-move; X stops the selection."
-                };
-                _managementBody.Text = string.Join("\n", lines);
+                BuildMilitaryForces(forces);
             }
             else
             {
                 var buildings = owned.Where(entity => entity.Kind is EntityKind.Barracks or EntityKind.SmallTower or
                     EntityKind.LargeTower or EntityKind.Castle or EntityKind.LookoutTower or EntityKind.MedicalBuilding).ToArray();
-                _managementBody.Text = $"Military buildings: {buildings.Length}\n" +
-                    string.Join("\n", buildings.Select(entity => $"{DisplayEntityName(entity)}  {entity.Health}/{entity.MaxHealth} HP")) +
-                    "\n\nRecruitment is available from a selected Barracks. Tactics beyond movement and attack-move are not implemented.";
+                BuildMilitaryBuildings(buildings);
             }
             return;
         }
@@ -645,46 +943,39 @@ public partial class Main : Node
         switch (_managementTab)
         {
             case 0:
-                _managementBody.Text = "Goods held across your settlement\n\n" + FormatGoods(goods);
+                var signature = string.Join("|", goods.OrderBy(pair => pair.Key)
+                    .Select(pair => $"{pair.Key}:{pair.Value}"));
+                if (_managementGoodsSignature == signature) break;
+                _managementGoodsSignature = signature;
+                BuildGoodsGrid(goods);
                 break;
             case 1:
-                _managementBody.Text = string.Join("\n", owned.Where(entity =>
-                        BuildingDefinitions.All.TryGetValue(entity.Kind, out var def) && def.Recipes.Count > 0)
-                    .Select(entity =>
-                    {
-                        var def = BuildingDefinitions.All[entity.Kind];
-                        var recipe = def.Recipes[0];
-                        var output = string.Join(", ", recipe.Outputs.Select(pair => $"{pair.Value} {pair.Key}"));
-                        var inputs = recipe.Inputs.Count == 0 ? "No inputs" :
-                            string.Join(", ", recipe.Inputs.Select(pair => $"{pair.Value} {pair.Key}"));
-                        return $"{def.DisplayName}: {inputs} to {output} ({entity.ProductionProgress:P0})";
-                    }));
+                BuildChains(owned);
                 break;
             case 2:
-                _managementBody.Text = "Resource distribution settings are not implemented.\n" +
-                    "Transport jobs are created automatically by the simulation; no manual routing control is available.";
+                SetManagementText("Resource distribution settings are not implemented.\nTransport jobs are created automatically; no manual routing control is available.");
                 break;
             case 3:
-                _managementBody.Text = "Tools and equipment in the settlement\n\n" +
+                SetManagementText("Tools and equipment in the settlement\n\n" +
                     FormatGoods(goods.Where(pair => pair.Key is ResourceType.Axe or ResourceType.Pickaxe or ResourceType.Scythe or
                         ResourceType.FishingRod or ResourceType.Hammer or ResourceType.Shovel or ResourceType.Tools or
                         ResourceType.Swords or ResourceType.Bows or ResourceType.MilitaryEquipment)
-                        .ToDictionary(pair => pair.Key, pair => pair.Value));
+                        .ToDictionary(pair => pair.Key, pair => pair.Value)));
                 break;
             case 4:
                 var player = _simulation.Players.GetValueOrDefault(LocalPlayerId);
                 var workers = owned.Where(entity => UnitDefinitions.All.ContainsKey(entity.Kind))
                     .GroupBy(entity => entity.Profession).OrderBy(group => group.Key)
                     .Select(group => $"{group.Key}: {group.Count()}");
-                _managementBody.Text = $"Population: {player?.PopulationCount ?? 0}\nFree settlers: {player?.FreePopulationCount ?? 0}\n\n" +
+                SetManagementText($"Population: {player?.PopulationCount ?? 0}\nFree settlers: {player?.FreePopulationCount ?? 0}\n\n" +
                     string.Join("\n", workers) +
-                    "\n\nAssign workers from a selected workplace. Automatic workforce balancing is not available.";
+                    "\n\nAssign workers from a selected workplace. Automatic workforce balancing is not available.");
                 break;
             default:
-                _managementBody.Text = "Storage inventories\n\n" + string.Join("\n", owned.Where(entity =>
+                SetManagementText("Storage inventories\n\n" + string.Join("\n", owned.Where(entity =>
                         entity.Kind == EntityKind.Storage || entity.Kind == EntityKind.Headquarters)
                     .Select(entity => $"{DisplayEntityName(entity)} #{entity.Id}: {FormatGoods(entity.Inventory.Amounts)}")) +
-                    "\n\nStorage configuration controls are not implemented.";
+                    "\n\nStorage configuration controls are not implemented.");
                 break;
         }
     }
@@ -753,12 +1044,41 @@ public partial class Main : Node
         if (@event is InputEventKey hotkey && hotkey.Pressed && !hotkey.Echo &&
             !_paused && _settingsOverlay is null && _managementOverlay is null)
         {
+            if (_placingBuilding && hotkey.Keycode == Key.R)
+            {
+                if (_placementPreview is not null)
+                    _placementPreview.RotateY(MathF.PI / 2f);
+                SetNotice("Building preview rotated.");
+                GetViewport().SetInputAsHandled();
+                return;
+            }
+            var controlGroup = hotkey.Keycode switch
+            {
+                Key.Key1 => 1, Key.Key2 => 2, Key.Key3 => 3, Key.Key4 => 4, Key.Key5 => 5,
+                Key.Key6 => 6, Key.Key7 => 7, Key.Key8 => 8, Key.Key9 => 9, _ => 0,
+            };
+            if (controlGroup > 0)
+            {
+                if (hotkey.CtrlPressed)
+                {
+                    _controlGroups[controlGroup] = _selected.Where(_simulation.Entities.ContainsKey).ToList();
+                    SetNotice($"Control group {controlGroup} assigned.");
+                }
+                else if (_controlGroups.TryGetValue(controlGroup, out var group))
+                {
+                    _selected.Clear();
+                    _selected.AddRange(group.Where(id => _simulation.Entities.ContainsKey(id)).Distinct());
+                    RefreshSelection();
+                }
+                GetViewport().SetInputAsHandled();
+                return;
+            }
             if (_managementOverlay is null && _buildMenuOpen && _selected.Count == 0)
             {
                 var category = hotkey.Keycode switch
                 {
-                    Key.Key1 => 0, Key.Key2 => 1, Key.Key3 => 2, Key.Key4 => 3, Key.Key5 => 4,
-                    Key.Key6 => 5, Key.Key7 => 6, Key.Key8 => 7, Key.Key9 => 8, _ => -1,
+                    Key.Q => 0, Key.W => 1, Key.E => 2, Key.R => 3, Key.T => 4,
+                    Key.Y => 5, Key.U => 6, Key.I => 7, Key.O => 8, _ => -1,
                 };
                 if (category >= 0)
                 {
@@ -769,8 +1089,8 @@ public partial class Main : Node
 
                 var buildingIndex = hotkey.Keycode switch
                 {
-                    Key.Q => 0, Key.W => 1, Key.E => 2, Key.R => 3,
-                    Key.T => 4, Key.Y => 5, Key.U => 6, _ => -1,
+                    Key.A => 0, Key.S => 1, Key.D => 2, Key.F => 3,
+                    Key.G => 4, Key.H => 5, Key.J => 6, _ => -1,
                 };
                 var choices = BuildCategories[_buildCategory].Buildings.Where(BuildingDefinitions.All.ContainsKey).Take(7).ToArray();
                 if (buildingIndex >= 0 && buildingIndex < choices.Length)
@@ -782,15 +1102,88 @@ public partial class Main : Node
             }
             switch (hotkey.Keycode)
             {
-                case Key.G:
-                    _attackMoveArmed = !_attackMoveArmed;
-                    SetNotice(_attackMoveArmed ? "Attack-move armed; right-click a destination." : "Attack-move cancelled.");
+                case Key.F1:
+                    OpenManagementWindow(false);
                     GetViewport().SetInputAsHandled();
                     return;
-                case Key.X:
+                case Key.F2:
+                    OpenManagementWindow(true);
+                    GetViewport().SetInputAsHandled();
+                    return;
+                case Key.Enter:
+                    SetNotice("Team chat is not available in this offline match.");
+                    GetViewport().SetInputAsHandled();
+                    return;
+                case Key.M when _selected.Any(id => _simulation.Entities.TryGetValue(id, out var unit) && UnitDefinitions.All.ContainsKey(unit.Kind)):
+                    SetNotice("Move armed; right-click a destination.");
+                    _attackMoveArmed = false;
+                    GetViewport().SetInputAsHandled();
+                    return;
+                case Key.A when _selected.Any(id => _simulation.Entities.TryGetValue(id, out var unit) && UnitDefinitions.All.ContainsKey(unit.Kind)):
+                    _attackMoveArmed = true;
+                    SetNotice("Attack-move armed; right-click a destination.");
+                    GetViewport().SetInputAsHandled();
+                    return;
+                case Key.S when _selected.Any(id => _simulation.Entities.TryGetValue(id, out var unit) && UnitDefinitions.All.ContainsKey(unit.Kind)):
                     StopSelected();
                     GetViewport().SetInputAsHandled();
                     return;
+                case Key.H when _selected.Any(id => _simulation.Entities.TryGetValue(id, out var unit) && UnitDefinitions.All.ContainsKey(unit.Kind)):
+                    SetNotice("Hold stance is not implemented.");
+                    GetViewport().SetInputAsHandled();
+                    return;
+                case Key.P when _selected.Any(id => _simulation.Entities.TryGetValue(id, out var unit) && UnitDefinitions.All.ContainsKey(unit.Kind)):
+                    SetNotice("Patrol is not implemented.");
+                    GetViewport().SetInputAsHandled();
+                    return;
+                case Key.F when _selected.Any(id => _simulation.Entities.TryGetValue(id, out var unit) && UnitDefinitions.All.ContainsKey(unit.Kind)):
+                    SetNotice("Follow is not implemented.");
+                    GetViewport().SetInputAsHandled();
+                    return;
+                case Key.Q when _selected.Any(id => _simulation.Entities.TryGetValue(id, out var unit) && unit.Kind == EntityKind.Priest):
+                case Key.W when _selected.Any(id => _simulation.Entities.TryGetValue(id, out var unit) && unit.Kind == EntityKind.Priest):
+                case Key.E when _selected.Any(id => _simulation.Entities.TryGetValue(id, out var unit) && unit.Kind == EntityKind.Priest):
+                case Key.R when _selected.Any(id => _simulation.Entities.TryGetValue(id, out var unit) && unit.Kind == EntityKind.Priest):
+                case Key.T when _selected.Any(id => _simulation.Entities.TryGetValue(id, out var unit) && unit.Kind == EntityKind.Priest):
+                    SetNotice("Priest prayers are shown in the reference but no prayer command is implemented.");
+                    GetViewport().SetInputAsHandled();
+                    return;
+                case Key.P:
+                {
+                    var selectedBuilding = _selected.Select(id => _simulation.Entities.GetValueOrDefault(id))
+                        .FirstOrDefault(entity => entity is not null && BuildingDefinitions.All.ContainsKey(entity.Kind));
+                    if (selectedBuilding is not null)
+                    {
+                        Submit(new SetBuildingEnabledCommand(LocalPlayerId, selectedBuilding.Id, !selectedBuilding.IsEnabled));
+                        GetViewport().SetInputAsHandled();
+                        return;
+                    }
+                    break;
+                }
+                case Key.Delete:
+                {
+                    var ownedSite = _selected.Select(id => _simulation.Entities.GetValueOrDefault(id))
+                        .FirstOrDefault(entity => entity is not null && entity.OwnerPlayerId == LocalPlayerId &&
+                                                  entity.Kind == EntityKind.ConstructionSite);
+                    if (ownedSite is not null)
+                    {
+                        Submit(new CancelConstructionCommand(LocalPlayerId, ownedSite.Id));
+                        GetViewport().SetInputAsHandled();
+                        return;
+                    }
+                    var ownedBuilding = _selected.Select(id => _simulation.Entities.GetValueOrDefault(id))
+                        .FirstOrDefault(entity => entity is not null && entity.OwnerPlayerId == LocalPlayerId &&
+                                                  BuildingDefinitions.All.ContainsKey(entity.Kind));
+                    if (ownedBuilding is not null)
+                    {
+                        Submit(new DemolishBuildingCommand(LocalPlayerId, ownedBuilding.Id));
+                        GetViewport().SetInputAsHandled();
+                        return;
+                    }
+                    SetNotice("Select an owned building or construction site before using Delete.");
+                    GetViewport().SetInputAsHandled();
+                    return;
+                }
                 case Key.F:
                     FocusSelection();
                     GetViewport().SetInputAsHandled();
@@ -871,6 +1264,13 @@ public partial class Main : Node
         if (mouse.Pressed)
         {
             if (OverHud(mouse.Position) || !TryGetMapPosition(mouse.Position, out var point)) return;
+            if (Input.IsKeyPressed(Key.Alt))
+            {
+                AddCommandMarker(point, false);
+                SetNotice($"Ping placed at {point.X:0}, {point.Y:0}.");
+                GetViewport().SetInputAsHandled();
+                return;
+            }
             if (_placingBuilding)
             {
                 var anchor = new Vec2(Math.Floor(point.X), Math.Floor(point.Y));
@@ -928,10 +1328,11 @@ public partial class Main : Node
     {
         if (_camera is null || _paused || _managementOverlay is not null) return;
         var direction = Vector2.Zero;
-        if (Input.IsKeyPressed(Key.A) || Input.IsKeyPressed(Key.Left)) direction.X -= 1;
-        if (Input.IsKeyPressed(Key.D) || Input.IsKeyPressed(Key.Right)) direction.X += 1;
-        if ((_buildPanel?.Visible != true && Input.IsKeyPressed(Key.W)) || Input.IsKeyPressed(Key.Up)) direction.Y -= 1;
-        if (Input.IsKeyPressed(Key.S) || Input.IsKeyPressed(Key.Down)) direction.Y += 1;
+        var letterKeysAvailable = _buildPanel?.Visible != true && _selected.Count == 0;
+        if ((letterKeysAvailable && Input.IsKeyPressed(Key.A)) || Input.IsKeyPressed(Key.Left)) direction.X -= 1;
+        if ((letterKeysAvailable && Input.IsKeyPressed(Key.D)) || Input.IsKeyPressed(Key.Right)) direction.X += 1;
+        if ((letterKeysAvailable && Input.IsKeyPressed(Key.W)) || Input.IsKeyPressed(Key.Up)) direction.Y -= 1;
+        if ((letterKeysAvailable && Input.IsKeyPressed(Key.S)) || Input.IsKeyPressed(Key.Down)) direction.Y += 1;
         var viewportSize = GetViewport().GetVisibleRect().Size;
         var mouse = GetViewport().GetMousePosition();
         if (mouse.X >= 0 && mouse.X < viewportSize.X && mouse.Y >= 0 && mouse.Y < viewportSize.Y)
@@ -1705,9 +2106,50 @@ public partial class Main : Node
         if (_selectionPanel is not null) _selectionPanel.Visible = entities.Length > 0;
         if (_buildPanel is not null) _buildPanel.Visible = entities.Length == 0 && _buildMenuOpen;
         if (entities.Length == 0) return;
+        var portraitRow = new HBoxContainer();
+        portraitRow.AddThemeConstantOverride("separation", 8);
+        _selectionActions.AddChild(portraitRow);
+        var first = entities[0];
+        if (BuildingDefinitions.All.TryGetValue(first.ConstructionKind ?? first.Kind, out _))
+        {
+            portraitRow.AddChild(AddBuildingIllustration(first.ConstructionKind ?? first.Kind));
+        }
+        else
+        {
+            var portrait = new PanelContainer { CustomMinimumSize = new Vector2(74, 48) };
+            var portraitStyle = new StyleBoxFlat
+            {
+                BgColor = new Color("b86f5d"),
+                BorderColor = new Color("704b35"),
+            };
+            portraitStyle.SetBorderWidthAll(1);
+            portraitStyle.SetCornerRadiusAll(24);
+            portrait.AddThemeStyleboxOverride("panel", portraitStyle);
+            portraitRow.AddChild(portrait);
+        }
+        var portraitText = new VBoxContainer();
+        portraitRow.AddChild(portraitText);
+        AddLabel(portraitText, DisplayEntityName(first), 16, new Color("704b35"));
+        AddLabel(portraitText, $"{first.Health}/{first.MaxHealth} HP", 12, new Color("463b2b"));
         var heading = new HBoxContainer();
         _selectionActions.AddChild(heading);
         AddActionButton(heading, "Construction menu", ShowConstructionMenu);
+        var army = entities.Where(entity => UnitDefinitions.All.ContainsKey(entity.Kind)).ToArray();
+        if (army.Length > 0)
+        {
+            var groups = new HBoxContainer();
+            _selectionActions.AddChild(groups);
+            foreach (var pair in _controlGroups.OrderBy(pair => pair.Key))
+            {
+                var count = pair.Value.Count(id => _simulation!.Entities.ContainsKey(id));
+                if (count > 0) AddActionButton(groups, $"{pair.Key}  {count}", () =>
+                {
+                    _selected.Clear();
+                    _selected.AddRange(pair.Value.Where(id => _simulation!.Entities.ContainsKey(id)).Distinct());
+                    RefreshSelection();
+                });
+            }
+        }
         var actionGrid = new GridContainer { Columns = 3 };
         actionGrid.AddThemeConstantOverride("h_separation", 5);
         actionGrid.AddThemeConstantOverride("v_separation", 3);
@@ -1737,6 +2179,8 @@ public partial class Main : Node
                     e.OwnerPlayerId == LocalPlayerId && e.Profession == Profession.FreeSettler && e.AssignedWorkerId is null);
                 Submit(new SetWorkforceAssignmentCommand(LocalPlayerId, selectedBuilding.Id, worker?.Id));
             });
+            AddActionButton(actionGrid, "Demolish [Del]", () =>
+                Submit(new DemolishBuildingCommand(LocalPlayerId, selectedBuilding.Id)));
         }
         foreach (var site in entities.Where(entity => entity.OwnerPlayerId == LocalPlayerId &&
                      entity.Kind == EntityKind.ConstructionSite))
@@ -1751,16 +2195,25 @@ public partial class Main : Node
                     Submit(new SetWorkforceAssignmentCommand(LocalPlayerId, site.Id, null)));
             else
                 AddActionButton(actionGrid, "Assign builder", () => AssignBuilder(site.Id));
+            AddActionButton(actionGrid, "Cancel [Del]", () =>
+                Submit(new CancelConstructionCommand(LocalPlayerId, site.Id)));
         }
         if (entities.Any(entity => UnitDefinitions.All.ContainsKey(entity.Kind)))
         {
-            AddActionButton(actionGrid, "Stop [X]", StopSelected);
+            AddActionButton(actionGrid, "Stop [S]", StopSelected);
             AddActionButton(actionGrid, "Focus [F]", FocusSelection);
-            AddActionButton(actionGrid, "Attack-move [G]", () =>
+            AddActionButton(actionGrid, "Attack-move [A]", () =>
             {
                 _attackMoveArmed = true;
                 SetNotice("Attack-move armed; right-click a destination.");
             });
+        }
+        if (entities.Any(entity => entity.Kind == EntityKind.Priest))
+        {
+            var prayerNames = new[] { "Heal [Q]", "Blessing [W]", "Transmute [E]", "Growth [R]", "Courage [T]" };
+            foreach (var prayer in prayerNames)
+                AddActionButton(actionGrid, $"{prayer} — unavailable", () =>
+                    SetNotice("Priest prayer commands are not implemented."));
         }
     }
 
@@ -1792,30 +2245,40 @@ public partial class Main : Node
         if (_resourceLabel is not null)
         {
             var goods = GetLocalGoods(_simulation.Entities.Values.Where(entity => entity.OwnerPlayerId == LocalPlayerId));
-            var visibleGoods = goods.Where(pair => pair.Value > 0).OrderBy(pair => pair.Key).ToArray();
-            var summary = visibleGoods.Take(5).Select(pair => $"{pair.Key} {pair.Value}");
-            var omittedTypes = Math.Max(0, visibleGoods.Length - 5);
-            _resourceLabel.Text = $"Settlement goods{(hq is null ? "  No HQ" : "")}  {string.Join("  ", summary)}" +
-                (omittedTypes > 0 ? $"  +{omittedTypes} in Economy" : "");
+            var primaryTypes = new[] { ResourceType.Logs, ResourceType.Planks, ResourceType.Stone,
+                ResourceType.Grain, ResourceType.Flour, ResourceType.Bread, ResourceType.Fish,
+                ResourceType.Meat, ResourceType.Coal, ResourceType.IronOre, ResourceType.IronBars,
+                ResourceType.Tools };
+            var maxGoods = GetViewport().GetVisibleRect().Size.X >= 1500 ? 12 : 7;
+            var topGoods = primaryTypes.Take(maxGoods)
+                .Select(type => (Type: type, Amount: goods.GetValueOrDefault(type))).ToArray();
+            var signature = string.Join("|", topGoods.Select(pair => $"{pair.Type}:{pair.Amount}"));
+            if (signature != _topGoodsSignature && _topGoods is not null)
+            {
+                _topGoodsSignature = signature;
+                foreach (var child in _topGoods.GetChildren()) child.QueueFree();
+                foreach (var pair in topGoods)
+                    AddTopGood(_topGoods, pair.Type, pair.Amount);
+            }
+            _resourceLabel.Text = hq is null ? "No HQ" : "Settlement";
         }
         if (_matchLabel is not null)
         {
             var elapsed = TimeSpan.FromSeconds(_simulation.Tick * GameSimulation.FixedDeltaSeconds);
-            _matchLabel.Text = $"{elapsed:mm\\:ss}   {player?.PopulationCount ?? 0} people   {player?.FreePopulationCount ?? 0} free   {_simulation.State}";
+            _matchLabel.Text = $"{elapsed:mm\\:ss}   {player?.PopulationCount ?? 0} people   {player?.FreePopulationCount ?? 0} free";
         }
         if (_settlerLabel is not null)
             _settlerLabel.Text = $"Population  {player?.PopulationCount ?? 0}\nFree settlers  {player?.FreePopulationCount ?? 0}\n" +
                 $"Builders  {player?.ProfessionPopulation.GetValueOrDefault(Profession.Builder) ?? 0}\n" +
                 $"Carriers  {player?.ProfessionPopulation.GetValueOrDefault(Profession.Carrier) ?? 0}\n" +
                 $"Workers  {Math.Max(0, (player?.PopulationCount ?? 0) - (player?.FreePopulationCount ?? 0))}";
-        if (_noticeLabel is not null) _noticeLabel.Text = string.Join("\n", _noticeHistory);
         if (_selected.Count > 0 && _selectionLabel is not null)
         {
             var selected = _selected.Where(_simulation.Entities.ContainsKey).Select(id => _simulation.Entities[id])
                 .OrderBy(entity => entity.Id);
             _selectionLabel.Text = DescribeSelectionGroup(selected.ToArray());
         }
-        if (_managementOverlay is not null && _managementRefreshTick != _simulation.Tick)
+        if (_managementOverlay is not null && (_managementRefreshTick < 0 || _simulation.Tick - _managementRefreshTick >= 4))
         {
             _managementRefreshTick = _simulation.Tick;
             RefreshManagementBody(_managementTitle?.Text == "Military");
@@ -1868,7 +2331,9 @@ public partial class Main : Node
         _pauseOverlay = BuildOverlay("PAUSED", [
             ("RESUME", TogglePause),
             ("SETTINGS", ShowSettings),
-            ("RETURN TO MAIN MENU", ShowMainMenu),
+            ("HOTKEYS", () => SetNotice("DD-007: Q-O categories, A-J buildings, 1-9 control groups, F1/F2 Economy/Military, Enter chat, Esc menu.")),
+            ("SURRENDER", () => SetNotice("Surrender is unavailable: no authoritative surrender command exists.")),
+            ("LEAVE GAME", ShowMainMenu),
         ]);
     }
 
@@ -1876,8 +2341,9 @@ public partial class Main : Node
     {
         _paused = true;
         var winner = _simulation?.Result?.WinningTeamId;
-        _pauseOverlay = BuildOverlay(winner is null ? "MATCH DRAW" : $"TEAM {winner} WINS", [
+        _pauseOverlay = BuildOverlay(winner is null ? "MATCH DRAW" : (winner == LocalPlayerId ? "VICTORY" : "DEFEAT"), [
             ("PLAY AGAIN", () => { if (_simulation is not null) StartMatch(_simulation.Result?.Replay() ?? _simulation); }),
+            ("LOBBY", () => SetNotice("Lobby return is unavailable without a multiplayer session.")),
             ("MAIN MENU", ShowMainMenu),
         ]);
     }
@@ -1890,31 +2356,24 @@ public partial class Main : Node
         var center = new CenterContainer();
         center.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
         overlay.AddChild(center);
-        var panel = NewPanel(390, 350);
+        var panel = NewHudPanel(430, 470);
         center.AddChild(panel);
         var content = new VBoxContainer { Alignment = BoxContainer.AlignmentMode.Center };
         content.AddThemeConstantOverride("separation", 12);
         panel.AddChild(content);
-        AddLabel(content, title, 28, new Color("e8c98d"));
+        var titleRibbon = new PanelContainer { CustomMinimumSize = new Vector2(300, 48) };
+        var ribbonStyle = new StyleBoxFlat { BgColor = new Color("b84e3d"), BorderColor = new Color("8f3f32") };
+        ribbonStyle.SetBorderWidthAll(1);
+        ribbonStyle.SetCornerRadiusAll(4);
+        titleRibbon.AddThemeStyleboxOverride("panel", ribbonStyle);
+        content.AddChild(titleRibbon);
+        var titleLabel = AddLabel(titleRibbon, title, 26, new Color("fff3ce"));
+        titleLabel.HorizontalAlignment = HorizontalAlignment.Center;
         foreach (var (text, action) in actions) AddButton(content, text, action);
         return overlay;
     }
 
-    private void ShowSettings()
-    {
-        if (_screen is null || _settingsOverlay is not null) return;
-        _settingsOverlay = BuildOverlay("SETTINGS", [
-            (_fullscreen ? "WINDOWED MODE" : "FULLSCREEN", () =>
-            {
-                _fullscreen = !_fullscreen;
-                DisplayServer.WindowSetMode(_fullscreen ? DisplayServer.WindowMode.Fullscreen : DisplayServer.WindowMode.Windowed);
-                _settingsOverlay?.QueueFree();
-                _settingsOverlay = null;
-                if (_simulation is null) ShowSettings();
-            }),
-            ("CLOSE", () => { _settingsOverlay?.QueueFree(); _settingsOverlay = null; }),
-        ]);
-    }
+    private void ShowSettings() => ShowDesignedSettings();
 
     private void HandleEscapePlacement()
     {
@@ -1923,12 +2382,40 @@ public partial class Main : Node
         SetNotice("Placement cancelled.");
     }
 
+    private void RebuildNoticeCards()
+    {
+        if (_noticeCards is null) return;
+        foreach (var child in _noticeCards.GetChildren()) child.QueueFree();
+        foreach (var message in _noticeHistory.Reverse())
+        {
+            var card = new PanelContainer();
+            var alert = message.Contains("attack", StringComparison.OrdinalIgnoreCase) ||
+                         message.Contains("needs", StringComparison.OrdinalIgnoreCase) ||
+                         message.Contains("invalid", StringComparison.OrdinalIgnoreCase);
+            var style = new StyleBoxFlat
+            {
+                BgColor = new Color("fffaf0"),
+                BorderColor = alert ? new Color("c85b53") : new Color("c8bda5"),
+                ContentMarginLeft = 8,
+                ContentMarginRight = 8,
+                ContentMarginTop = 5,
+                ContentMarginBottom = 5,
+            };
+            style.SetBorderWidthAll(alert ? 2 : 1);
+            style.SetCornerRadiusAll(7);
+            card.AddThemeStyleboxOverride("panel", style);
+            var label = AddLabel(card, message, 12, new Color("463b2b"));
+            label.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+            _noticeCards.AddChild(card);
+        }
+    }
+
     private void SetNotice(string message)
     {
         var elapsed = _simulation is null ? "" : $"[{TimeSpan.FromSeconds(_simulation.Tick * GameSimulation.FixedDeltaSeconds):mm\\:ss}] ";
         _noticeHistory.Enqueue(elapsed + message);
-        while (_noticeHistory.Count > 3) _noticeHistory.Dequeue();
-        if (_noticeLabel is not null) _noticeLabel.Text = string.Join("\n", _noticeHistory);
+        while (_noticeHistory.Count > 4) _noticeHistory.Dequeue();
+        RebuildNoticeCards();
     }
 
     private Control NewScreen()
@@ -1964,6 +2451,9 @@ public partial class Main : Node
         _selectionLabel = null;
         _settlerLabel = null;
         _noticeLabel = null;
+        _noticeCards = null;
+        _topGoods = null;
+        _topGoodsSignature = "";
         _selectionActions = null;
         _contextContent = null;
         _buildPanel = null;
@@ -2005,15 +2495,15 @@ public partial class Main : Node
         var panel = new PanelContainer { CustomMinimumSize = new Vector2(width, height) };
         var style = new StyleBoxFlat
         {
-            BgColor = new Color("e9d8b8", 0.98f),
-            BorderColor = new Color("98764f"),
+            BgColor = new Color("f6e7c8", 0.98f),
+            BorderColor = new Color("b48a4e"),
             ContentMarginLeft = 12,
             ContentMarginRight = 12,
             ContentMarginTop = 10,
             ContentMarginBottom = 10,
         };
-        style.SetBorderWidthAll(2);
-        style.SetCornerRadiusAll(6);
+        style.SetBorderWidthAll(3);
+        style.SetCornerRadiusAll(18);
         panel.AddThemeStyleboxOverride("panel", style);
         return panel;
     }
@@ -2028,14 +2518,102 @@ public partial class Main : Node
         return label;
     }
 
+    private static void AddTopGood(Container parent, ResourceType type, int amount)
+    {
+        var item = new HBoxContainer { Alignment = BoxContainer.AlignmentMode.Center, TooltipText = type.ToString() };
+        item.AddThemeConstantOverride("separation", 3);
+        item.CustomMinimumSize = new Vector2(42, 34);
+        item.SizeFlagsHorizontal = Control.SizeFlags.ShrinkCenter;
+        item.SizeFlagsVertical = Control.SizeFlags.ShrinkCenter;
+        item.AddChild(AddResourceShape(type));
+        var count = AddLabel(item, amount.ToString(), 14, amount == 0 ? new Color("c85b53") : new Color("463b2b"));
+        count.AddThemeFontSizeOverride("font_size", 15);
+        count.AutowrapMode = TextServer.AutowrapMode.Off;
+        count.SizeFlagsHorizontal = Control.SizeFlags.ShrinkCenter;
+        count.SizeFlagsVertical = Control.SizeFlags.ShrinkCenter;
+        parent.AddChild(item);
+    }
+
+    private static Control AddResourceShape(ResourceType type)
+    {
+        var index = type switch
+        {
+            ResourceType.Logs => (0, 0), ResourceType.Planks => (1, 0), ResourceType.Stone => (2, 0),
+            ResourceType.Grain => (3, 0), ResourceType.Flour => (4, 0), ResourceType.Bread => (5, 0),
+            ResourceType.Fish => (6, 0), ResourceType.Meat or ResourceType.Livestock => (7, 0),
+            ResourceType.Water => (8, 0), ResourceType.Coal => (9, 0), ResourceType.IronOre => (10, 0),
+            ResourceType.GoldOre => (11, 0), ResourceType.IronBars => (0, 1), ResourceType.GoldBars => (1, 1),
+            ResourceType.Swords or ResourceType.MilitaryEquipment => (3, 1), ResourceType.Bows => (4, 1),
+            ResourceType.Wine => (5, 1), ResourceType.Mana => (6, 1),
+            _ => (2, 1),
+        };
+        return CreateHudIcon(index.Item1, index.Item2, new Vector2(24, 24));
+    }
+
+    private static TextureRect CreateHudIcon(int column, int row, Vector2 size)
+    {
+        var atlas = ResourceLoader.Load<Texture2D>("res://client/assets/ui/icons.png")
+            ?? throw new InvalidOperationException("HUD icon atlas could not be loaded.");
+        return new TextureRect
+        {
+            Texture = new AtlasTexture { Atlas = atlas, Region = new Rect2(column * 64, row * 64, 64, 64) },
+            CustomMinimumSize = size,
+            ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
+            StretchMode = TextureRect.StretchModeEnum.KeepAspectCentered,
+            SizeFlagsHorizontal = Control.SizeFlags.ShrinkCenter,
+            SizeFlagsVertical = Control.SizeFlags.ShrinkCenter,
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+        };
+    }
+
+    private static Control AddBuildingIllustration(EntityKind kind)
+    {
+        var illustration = new Control { CustomMinimumSize = new Vector2(74, 48), MouseFilter = Control.MouseFilterEnum.Ignore };
+        var house = CreateHudIcon(10, 1, new Vector2(48, 48));
+        house.Size = new Vector2(48, 48);
+        house.Position = new Vector2(8, 0);
+        illustration.AddChild(house);
+        if (BuildingDefinitions.All.TryGetValue(kind, out var definition) && definition.Recipes.Count > 0)
+        {
+            var recipe = definition.Recipes[0];
+            if (recipe.Outputs.Count > 0)
+                illustration.AddChild(CreateSmallProduct(recipe.Outputs.Keys.First()));
+        }
+        return illustration;
+    }
+
+    private static Control CreateSmallProduct(ResourceType type)
+    {
+        var product = AddResourceShape(type);
+        product.Position = new Vector2(48, 25);
+        product.Size = new Vector2(20, 20);
+        return product;
+    }
+
+    private static StyleBoxFlat KeycapStyle()
+    {
+        var style = new StyleBoxFlat
+        {
+            BgColor = new Color("f7efd8"),
+            BorderColor = new Color("9f9278"),
+        };
+        style.SetBorderWidthAll(1);
+        style.SetCornerRadiusAll(5);
+        style.ContentMarginLeft = 5;
+        style.ContentMarginRight = 5;
+        style.ContentMarginTop = 1;
+        style.ContentMarginBottom = 1;
+        return style;
+    }
+
     private static Button AddButton(Container parent, string text, Action action, int width = 0)
     {
         var button = new Button { Text = text, CustomMinimumSize = new Vector2(width, 36), SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
-        button.AddThemeColorOverride("font_color", new Color("f1e4c4"));
-        button.AddThemeColorOverride("font_hover_color", Colors.White);
-        button.AddThemeStyleboxOverride("normal", ButtonStyle(new Color("3d4f3b"), new Color("9a9d72")));
-        button.AddThemeStyleboxOverride("hover", ButtonStyle(new Color("526947"), new Color("d2b778")));
-        button.AddThemeStyleboxOverride("pressed", ButtonStyle(new Color("2e402f"), new Color("e4c785")));
+        button.AddThemeColorOverride("font_color", new Color("3b2a1e"));
+        button.AddThemeColorOverride("font_hover_color", new Color("3b2a1e"));
+        button.AddThemeStyleboxOverride("normal", ButtonStyle(new Color("fff8ea"), new Color("d9be86")));
+        button.AddThemeStyleboxOverride("hover", ButtonStyle(new Color("fbeecf"), new Color("b48a4e")));
+        button.AddThemeStyleboxOverride("pressed", ButtonStyle(new Color("e6cfa0"), new Color("b48a4e")));
         button.AddThemeStyleboxOverride("focus", ButtonStyle(new Color(0, 0, 0, 0), new Color("f0d99e")));
         button.Pressed += action;
         parent.AddChild(button);

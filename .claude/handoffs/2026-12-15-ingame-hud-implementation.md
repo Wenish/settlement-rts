@@ -1,19 +1,20 @@
 # In-game HUD implementation
 
-Status: blocked
+Status: active
 Created: 2026-12-15 · Updated: 2026-12-15
-Next step: Compare the implemented HUD with the Penpot boards once they are accessible, and address any differences.
+Next step: Continue visual comparison and refinement against all exported screens; the current result is functional but is not yet a faithful match to all references.
 
 ## Goal
 
-Implement the in-game Godot HUD according to DD-004, GDD §17.3 and the Penpot designs.
+Implement the Godot UI to match the exported designs in `docs/design/ui/screens` and `docs/design/UserInterface.md`, including the existing in-game HUD and applicable pre-game screens.
 
 ## Acceptance criteria
 
 - [x] HUD presents live simulation data and the requested panels and available controls.
 - [x] UI changes gameplay only by submitting simulation commands.
 - [x] `dotnet test SettlementRTS.slnx`, client build and Godot headless launch pass.
-- [ ] Compare visual design against Penpot boards H01–H17 and Design System.
+- [ ] Implement the available screens to match the exported reference designs and their specification.
+- [ ] Verify rendered UI against the reference screens and preserve working simulation interactions.
 
 ## Constraints
 
@@ -30,6 +31,7 @@ Implement the in-game Godot HUD according to DD-004, GDD §17.3 and the Penpot d
 - `.claude/handoffs/2026-12-15-pregame-gui-penpot.md:38` – design system summary.
 - `client/scripts/Main.cs` – existing HUD, input, and live update integration.
 - `src/SettlementRTS.Simulation/SimulationTypes.cs` – live state and entity kinds.
+- `docs/design/UserInterface.md` and `docs/design/ui/screens/` – exported screen specifications and reference images.
 
 ## Work packages
 
@@ -68,10 +70,74 @@ Result:
 - Fixed clipping of the seven-item build menu and restored the placement cancellation notice. Updated player controls documentation.
 - Blocked: actual Penpot boards were unavailable, so design fidelity and in-game appearance need visual comparison.
 
+### WP-3 Inspect exported designs [x]
+Agent: Explore
+Files: read-only design documentation and screen exports.
+Do: Map all exported screens, design tokens, reusable artwork, and exact implementation scope.
+Check: Concise screen inventory and implementation guidance.
+Result: Reference sheets plus 12 pre-game and 17 in-game exports are available. See `docs/design/UserInterface.md`, `docs/design/ui/PreGameScreens.md`, and `docs/design/ui/InGameHud.md` for exact measurements, palette and DD-007 hotkeys. Some reference features lack simulation/network support and must not be presented as working.
+
+### WP-4A Match the in-game reference UI [~]
+Depends on: WP-3
+Agent: task-worker
+Files: `client/scripts/Main.cs`, any new `client/scripts/Hud*` files or HUD-specific assets, and this handoff. Do not edit pre-game files.
+Do: Match H01–H17 and the design system using the actual exported images and `docs/design/ui/InGameHud.md`. Implement the live in-game HUD, selection, windows, pause and results as far as simulation supports, using shape-based icons and reference palette/components, not static screenshots. Apply DD-007 hotkeys (category Q–O, building A–J, F1/F2, etc.) and preserve simulation command-only mutations. Clearly disable unavailable features instead of inventing data or actions. Keep UI functional at multiple resolutions and avoid overlaps. Do not edit the pre-game partial script owned by WP-4B.
+Check: Client and root builds; report exact unsupported states and hotkey changes. Do not change the existing smoke test; the orchestrator integrates and updates it.
+Result:
+- [~] Updated `Main.cs` HUD geometry toward H01/H03/H07/H13/H14, including responsive bottom panels and reference-sized desktop windows.
+- Applied DD-007: Q-O categories, A-J buildings, 1-9 control groups, Ctrl+1-9 assignment, F1/F2, Enter, Esc, Alt-click ping, army M/A/S/H/P/F and P/Del building context.
+- Added live control-group tabs, priest/army unavailable-action labels, parchment pause/result overlays, and visibly disabled surrender/lobby/chat/prayer/patrol/follow/demolish features.
+- Replaced flat build text cards with illustrated building/product/cost cards, keycaps and parchment/gold category states; top goods now use drawn shapes and stacked notice cards.
+- Added ribbon Economy/Military windows, terracotta/ parchment tabs, X close, two-column live Goods grid, Chains node cards and three-column military layout.
+- Wired owned-building Demolish [Del] and construction-site Cancel [Del] to existing commands; P toggles owned building state. Unimplemented prayer, stance, patrol, follow and lobby actions remain visibly unavailable.
+- All implemented gameplay mutations remain through `IGameCommand`; pings, preview rotation and visual notice state do not mutate simulation state.
+- Fixed top-good/icon minimum sizes, compact economy X/ribbon, two-column Goods header/rows and nested parenting in AddTopGood/cost items.
+- [!] blocked verification: `Main.MenuDesign.cs` (owned by WP-4B) currently fails client build with CS1503 at line 1027 and emits invalid-polygon stderr; rendered smoke cannot start.
+- Solution tests pass 48/48. Existing HudSmoke also mismatches pre-game "Play" versus "Quick Play" and is unchanged per scope.
+
+### WP-4B Match the pre-game reference UI [~]
+Depends on: WP-3
+Agent: task-worker
+Files: new `client/scripts/Main.MenuDesign.cs`, pre-game-specific assets under `client/assets/menu/`, and this handoff. Do not edit `Main.cs`, HUD files or tests.
+Do: Implement pre-game UI in a partial `Main` class using actual screen references 01–12 and `docs/design/ui/PreGameScreens.md`, preserving functional quick play, skirmish setup, fullscreen settings and navigation. Entry methods must be named `ShowDesignedMainMenu`, `ShowDesignedSkirmishSetup`, and `ShowDesignedSettings`, for orchestrator integration. Any network/lobby actions without a backend must be visibly disabled or explicitly unavailable, not fabricated. Use drawn shapes or own assets, not flattened static reference screenshots. Preserve Godot input and screen lifecycle conventions. Prefix new helper names to avoid collisions. Reference existing simulation and state fields as needed.
+Check: Client and root builds. Report integration needs, limitations and entry method names.
+Result:
+- [~] Added `client/scripts/Main.MenuDesign.cs` with drawn, prefixed helpers and entry points `ShowDesignedMainMenu`, `ShowDesignedSkirmishSetup`, `ShowDesignedSettings`.
+- Implemented reference-style landscape, main menu, skirmish setup, graphics settings, credits and exit dialog; Quick Play and skirmish start submit existing match factories.
+- Main menu Multiplayer is visibly unavailable; lobby screens 03-06, loading 09 and connection/version dialogs 11-12 have no live backend UI and were not fabricated.
+- Settings applies resolution/window/fullscreen and VSync; UI scale, Audio, Controls and Game remain unapplied, with unsupported tabs disabled.
+- Integration: replace or delegate the existing `_Ready`/menu entry calls to the three new methods; the file leaves `Main.cs` untouched.
+- Verification: 48/48 solution tests passed; client and solution builds passed; headless Godot editor and launch passed.
+- Corrected skirmish mode visibility/selectability and seed control, labeled map size accurately, and removed the working Victory dropdown.
+- Live settings now uses a closeable overlay; pregame settings retains navigation. Unsupported controls are disabled or labeled unavailable.
+- Added a custom drawn landscape with curved layered hills, clouds, round trees, village houses and a Roman temple composition; enlarged menu button text and added a logo shadow.
+- Verification: 48/48 solution tests pass. Client build is blocked only by an existing `Main.cs` method-group error at line 2485, outside WP-4B scope; headless launch previously passed.
+- Skirmish map card now labels the match honestly as a generated map for two players, not "Seven Hills".
+- Player slots now update from the selected match mode: Human vs AI, Human vs Human, or AI vs AI; slots 3-6 remain Closed/unavailable.
+- Reworked menu panel assembly so a styled background PanelContainer sits behind, while ribbon and positioned content are direct sibling controls and cannot be overridden by PanelContainer layout.
+- Verification update: client build passed, 48/48 solution tests passed, and Godot headless launch passed. The new menus are not integrated into `_Ready` and are therefore not exercised by the default launch; integration remains for WP-5/orchestrator.
+- Added faithful multiplayer hub, lobby browser, create-lobby, and unavailable lobby shells. Navigation is limited to back/hub/browser/create; no lobby or friend data is fabricated and backend actions are disabled.
+- Settings remains visibly nonfunctional for unavailable tabs and Quality/UI scale; resolution, window, fullscreen and VSync remain the only applied graphics controls.
+- Added a headless-verified multiplayer hub, lobby browser, create-lobby modal, and unavailable lobby preview shell. Navigation connects the hub, browser, and create shells; backend operations remain disabled and no lobby/friend success state is fabricated.
+- Replaced landscape hill polygons with curved ellipses and bottom fills to eliminate invalid-polygon rendering errors.
+
+### WP-5 Visual and functional verification [~]
+Depends on: WP-4A, WP-4B
+Agent: inline
+Files: handoff and any integration fixes.
+Do: Compare actual rendered screens against the supplied exports and verify solution tests, client build and Godot headless launch.
+Check: Required commands and visual checks pass.
+Result:
+- Integrated the pre-game and in-game implementations, fixed Godot runtime errors, imported the reference icon sheet as a HUD atlas, and corrected clipped counts, tab highlighting, compact construction cards, minimap sizing, camera/hotkey conflicts, and settings lifecycle.
+- Added real mouse and DD-007 hotkey smoke checks at 1152×648, 1280×720 and 1920×1080; verified navigation, selection of build categories, modal isolation, tabs, placement cancellation, live match time and pause/settings/resume. Updated controls documentation.
+- Solution tests: 48/48; client and root builds, Godot editor build and headless launch passed. Rendered menu, HUD and economy without logged Godot errors.
+- Visual comparison remains incomplete: menu landscape and logo, the HUD's detailed composition and game artwork, several window contents, and other reference screens still differ. The screenshots are flattened references rather than reusable layered scene art. Do not claim exact visual fidelity or mark this handoff done.
+- Unsupported multiplayer operations, chain filters, prayers and other commands remain disabled or explicitly unavailable; production/consumption history is not fabricated.
+
 ## Decisions
 
 - None.
 
 ## Open questions
 
-- Penpot board details and shape assets are inaccessible in this session; compare against the implementation when access is available.
+- Confirm which reference screens describe implemented functionality versus future features during WP-3.

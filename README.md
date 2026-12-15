@@ -16,17 +16,18 @@ Settlement RTS is a 3D economy-driven RTS prototype built with Godot 4.8 and C#.
 1. Open the repository root (the folder containing `project.godot`) in Godot 4.8 .NET.
 2. Allow the C# solution to build, then run the project with **F6** or **Run Project/F5**.
    The configured main scene is `client/scenes/Main.tscn`.
-3. Select **QUICK PLAY** for the default 64×64, seed 12345 human-versus-Medium-AI
-   skirmish, or **SKIRMISH SETUP** to choose 64×64/96×96, seed, and player-vs-AI,
+3. Select **Play** for the default 64×64, seed 12345 human-versus-Medium-AI
+   skirmish, or **Singleplayer** to choose 64×64/96×96, seed, and player-vs-AI,
    local human-vs-human, or AI-vs-AI.
 
 Controls: left click selects, drag selects a group, Shift adds to selection, right click
 issues a move/attack command, Shift+right-click or **Attack-move** arms attack-move,
-**X** stops selected units, **F** focuses the selection, WASD/arrows move the camera,
-wheel zooms, and middle mouse drag pans. With the build menu open and nothing selected,
-**1–9** choose a category and **Q W E R T Y U** choose a building; **W** then selects
-a building instead of moving the camera. **Esc** closes a window, cancels placement,
-or opens pause.
+**S** stops selected units, arrow keys move the camera, wheel zooms, and middle mouse
+drag pans. WASD also moves the camera when the build menu is closed and nothing is
+selected. With the build menu open and nothing selected, **Q W E R T Y U I O** choose
+a category and **A S D F G H J** choose a building. **1–9** select control groups;
+**Ctrl+1–9** assign them. **F1/F2** open Economy/Military. **Esc** closes a window,
+cancels placement, or opens pause.
 
 The bundled macOS editor can be opened directly with:
 
