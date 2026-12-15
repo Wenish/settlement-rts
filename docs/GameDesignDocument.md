@@ -1786,7 +1786,8 @@ Auswahl-Infos und Befehle), Siedler-Übersicht unten rechts,
 Benachrichtigungen oben rechts. Wirtschaft und Militär öffnen
 als Fenster mit Tabs. Das Baumenü hat neun Kategorien
 (Housing, Wood, Stone, Food, Mining, Crafts, Military, Temple,
-Logistics) mit Zifferntasten 1–9.
+Logistics) auf den Tasten Q–O, die Gebäude auf A–J.
+Zifferntasten wählen Kontrollgruppen (DD-007).
 
 Das Ingame HUD unterstützt:
 
@@ -2642,7 +2643,7 @@ Dokumenten spezifiziert.
 - CharacterDesign.md
 - WorldDesign.md
 - MapDesign.md
-- UserInterface.md
+- UserInterface.md (`docs/design/UserInterface.md`, Screens in `docs/design/ui/`)
 - AudioDesign.md
 
 ---
@@ -2655,4 +2656,4 @@ Dokumenten spezifiziert.
 | 0.2 | Added modern unit control, tactical gameplay, responsiveness requirements and descriptive working title |
 | 0.3 | Added prototype readability requirement (DD-001) |
 | 0.4 | Defined cute low-poly prototype direction and visible territory posts (DD-002) |
-| 0.5 | Defined UI style, in-game HUD layout, priest prayers and replay flow (DD-003 to DD-006) |
+| 0.5 | Defined UI style, in-game HUD layout, priest prayers, replay flow and hotkeys (DD-003 to DD-007); linked UI design docs |
