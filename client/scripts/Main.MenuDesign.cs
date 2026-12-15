@@ -469,14 +469,26 @@ public partial class Main
         mapColumn.CustomMinimumSize = new Vector2(viewport.X * 0.30f, 0);
         columns.AddChild(mapColumn);
         MenuDesign_AddSectionTitle(mapColumn, "Map");
-        var mapCard = MenuDesign_AddMapCard(mapColumn, "Generated map", 2);
+        var mapPreview = MenuDesign_AddMapCard(mapColumn, "Generated map", 2);
+
+        void UpdateMapPreview()
+        {
+            var preview = MatchFactory.CreateHumanVsAi(_seed, _mapSize, _mapSize);
+            mapPreview.Texture = MenuDesign_CreateMapPreview(preview);
+        }
+        seed.ValueChanged += _ => UpdateMapPreview();
 
         var mapSize = new OptionButton();
         mapSize.AddItem("64 x 64");
         mapSize.AddItem("96 x 96");
         mapSize.Selected = _mapSize == 64 ? 0 : 1;
-        mapSize.ItemSelected += index => _mapSize = index == 0 ? 64 : 96;
+        mapSize.ItemSelected += index =>
+        {
+            _mapSize = index == 0 ? 64 : 96;
+            UpdateMapPreview();
+        };
         MenuDesign_AddDropdownRow(mapColumn, "Map size", mapSize);
+        UpdateMapPreview();
 
         var victoryLabel = new Label
         {
@@ -910,7 +922,7 @@ public partial class Main
         container.AddChild(label);
     }
 
-    private static PanelContainer MenuDesign_AddMapCard(Container container, string name, int players)
+    private static TextureRect MenuDesign_AddMapCard(Container container, string name, int players)
     {
         var scale = MenuDesign_GetActiveScale();
         var card = new PanelContainer { CustomMinimumSize = new Vector2(420 * scale, 280 * scale) };
@@ -929,11 +941,40 @@ public partial class Main
         var mapStyle = new StyleBoxFlat { BgColor = new Color("8cc063") };
         mapStyle.SetCornerRadiusAll((int)(16 * scale));
         map.AddThemeStyleboxOverride("panel", mapStyle);
+        var preview = new TextureRect
+        {
+            Name = "MenuDesign_MapPreview",
+            ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
+            StretchMode = TextureRect.StretchModeEnum.Scale,
+            TextureFilter = CanvasItem.TextureFilterEnum.Nearest,
+        };
+        map.AddChild(preview);
         content.AddChild(map);
         content.AddChild(new Label { Text = name });
         content.AddChild(new Label { Text = $"{players} players" });
         container.AddChild(card);
-        return card;
+        return preview;
+    }
+
+    private static ImageTexture MenuDesign_CreateMapPreview(GameSimulation simulation)
+    {
+        var image = Image.CreateEmpty(simulation.Width, simulation.Height, false, Image.Format.Rgba8);
+        var ground = new Color("8cc063");
+        var obstacle = new Color("6b7957");
+        for (var y = 0; y < simulation.Height; y++)
+        for (var x = 0; x < simulation.Width; x++)
+            image.SetPixel(x, y, simulation.IsTerrainBlocked(x, y) ? obstacle : ground);
+        foreach (var entity in simulation.Entities.Values)
+        {
+            if (entity.Kind != EntityKind.Headquarters) continue;
+            var color = entity.OwnerPlayerId == 1 ? new Color("3d7fe0") : new Color("d64545");
+            var centerX = (int)entity.Position.X + 2;
+            var centerY = (int)entity.Position.Y + 2;
+            for (var y = Math.Max(0, centerY - 1); y <= Math.Min(simulation.Height - 1, centerY + 1); y++)
+            for (var x = Math.Max(0, centerX - 1); x <= Math.Min(simulation.Width - 1, centerX + 1); x++)
+                image.SetPixel(x, y, color);
+        }
+        return ImageTexture.CreateFromImage(image);
     }
 
     private static void MenuDesign_AddDropdownRow(Container container, string labelText, OptionButton dropdown)

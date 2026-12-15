@@ -18,6 +18,7 @@ public partial class Main : Node
 
     private const int LocalPlayerId = 1;
     private const float CameraBackOffset = 30f;
+    private const int SelectionPageSize = 8;
     private GameSimulation? _simulation;
     private Node3D? _world;
     private Camera3D? _camera;
@@ -25,6 +26,8 @@ public partial class Main : Node
     private readonly Dictionary<int, VisualParts> _visuals = new();
     private readonly Dictionary<int, Vec2> _previousPositions = new();
     private readonly List<int> _selected = new();
+    private int _selectionPickerPage;
+    private int _selectionUnitPage;
     private readonly List<Button> _miniCells = new();
     private readonly List<(Node3D Node, float Remaining)> _commandMarkers = new();
     private Node3D? _territoryPosts;
@@ -53,6 +56,7 @@ public partial class Main : Node
     private VBoxContainer? _noticeCards;
     private Label? _settlerLabel;
     private VBoxContainer? _selectionActions;
+    private readonly List<Action> _selectionUpdates = new();
     private VBoxContainer? _contextContent;
     private PanelContainer? _buildPanel;
     private PanelContainer? _selectionPanel;
@@ -795,9 +799,18 @@ public partial class Main : Node
         var selectionContent = new VBoxContainer();
         _selectionPanel.AddChild(selectionContent);
         _selectionLabel = AddLabel(selectionContent, "Nothing selected", 13, new Color("463b2b"));
-        _selectionLabel.SizeFlagsVertical = Control.SizeFlags.ExpandFill;
-        _selectionActions = new VBoxContainer();
-        selectionContent.AddChild(_selectionActions);
+        _selectionLabel.MaxLinesVisible = 1;
+        _selectionLabel.ClipText = true;
+        _selectionLabel.AutowrapMode = TextServer.AutowrapMode.Off;
+        var selectionScroll = new ScrollContainer
+        {
+            SizeFlagsVertical = Control.SizeFlags.ExpandFill,
+            HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled,
+            VerticalScrollMode = ScrollContainer.ScrollMode.Auto,
+        };
+        selectionContent.AddChild(selectionScroll);
+        _selectionActions = new VBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+        selectionScroll.AddChild(_selectionActions);
         root.AddChild(_selectionPanel);
         _selectionPanel.Visible = false;
 
@@ -1212,6 +1225,7 @@ public partial class Main : Node
                 {
                     _controlGroups[controlGroup] = _selected.Where(_simulation.Entities.ContainsKey).ToList();
                     SetNotice($"Control group {controlGroup} assigned.");
+                    RefreshSelection();
                 }
                 else if (_controlGroups.TryGetValue(controlGroup, out var group))
                 {
@@ -2250,122 +2264,495 @@ public partial class Main : Node
     private void RefreshSelection()
     {
         if (_selectionLabel is null || _selectionActions is null) return;
-        foreach (var child in _selectionActions.GetChildren()) child.QueueFree();
+        _selectionUpdates.Clear();
+        foreach (var child in _selectionActions.GetChildren())
+        {
+            _selectionActions.RemoveChild(child);
+            child.QueueFree();
+        }
         var entities = _selected.Where(id => _simulation!.Entities.ContainsKey(id)).Select(id => _simulation!.Entities[id]).ToArray();
         _selectionLabel.Text = entities.Length == 0 ? "Nothing selected" : DescribeSelectionGroup(entities);
         if (_selectionPanel is not null) _selectionPanel.Visible = entities.Length > 0;
         if (_buildPanel is not null) _buildPanel.Visible = entities.Length == 0 && _buildMenuOpen;
-        if (entities.Length == 0) return;
-        var portraitRow = new HBoxContainer();
-        portraitRow.AddThemeConstantOverride("separation", 8);
-        _selectionActions.AddChild(portraitRow);
-        var first = entities[0];
-        if (BuildingDefinitions.All.TryGetValue(first.ConstructionKind ?? first.Kind, out _))
+        if (entities.Length == 0)
         {
-            portraitRow.AddChild(AddBuildingIllustration(first.ConstructionKind ?? first.Kind));
+            _selectionPickerPage = 0;
+            _selectionUnitPage = 0;
+            return;
         }
-        else
+        if (entities.Length > 1 && entities.Any(entity => !UnitDefinitions.All.ContainsKey(entity.Kind)))
         {
-            var portrait = new PanelContainer { CustomMinimumSize = new Vector2(74, 48) };
-            var portraitStyle = new StyleBoxFlat
+            _selectionPickerPage = Math.Clamp(_selectionPickerPage, 0, (entities.Length - 1) / SelectionPageSize);
+            AddSelectionPageControls(_selectionActions, entities.Length, _selectionPickerPage, page =>
             {
-                BgColor = new Color("b86f5d"),
-                BorderColor = new Color("704b35"),
-            };
-            portraitStyle.SetBorderWidthAll(1);
-            portraitStyle.SetCornerRadiusAll(24);
-            portrait.AddThemeStyleboxOverride("panel", portraitStyle);
-            portraitRow.AddChild(portrait);
+                _selectionPickerPage = page;
+                RefreshSelection();
+            });
+            var picker = new HBoxContainer();
+            _selectionActions.AddChild(picker);
+            foreach (var entity in entities.Skip(_selectionPickerPage * SelectionPageSize).Take(SelectionPageSize))
+            {
+                var selectedEntity = entity;
+                AddActionButton(picker, DisplayEntityName(entity), () =>
+                {
+                    _selected.Clear();
+                    _selected.Add(selectedEntity.Id);
+                    RefreshSelection();
+                });
+            }
         }
-        var portraitText = new VBoxContainer();
-        portraitRow.AddChild(portraitText);
-        AddLabel(portraitText, DisplayEntityName(first), 16, new Color("704b35"));
-        AddLabel(portraitText, $"{first.Health}/{first.MaxHealth} HP", 12, new Color("463b2b"));
-        var heading = new HBoxContainer();
-        _selectionActions.AddChild(heading);
-        AddActionButton(heading, "Construction menu", ShowConstructionMenu);
+        var first = entities[0];
         var army = entities.Where(entity => UnitDefinitions.All.ContainsKey(entity.Kind)).ToArray();
         if (army.Length > 0)
         {
-            var groups = new HBoxContainer();
-            _selectionActions.AddChild(groups);
-            foreach (var pair in _controlGroups.OrderBy(pair => pair.Key))
+            BuildArmySelectionPanel(entities, army);
+            UpdateSelectionDetails();
+            return;
+        }
+
+        var site = entities.FirstOrDefault(entity => entity.OwnerPlayerId == LocalPlayerId &&
+                     entity.Kind == EntityKind.ConstructionSite);
+        if (site is not null)
+        {
+            BuildConstructionSelectionPanel(site);
+            UpdateSelectionDetails();
+            return;
+        }
+
+        var selectedBuilding = entities.FirstOrDefault(entity => entity.OwnerPlayerId == LocalPlayerId &&
+                     BuildingDefinitions.All.TryGetValue(entity.Kind, out _));
+        if (selectedBuilding is not null)
+        {
+            BuildProductionBuildingSelectionPanel(selectedBuilding);
+        }
+        else
+        {
+            var row = new HBoxContainer();
+            row.AddThemeConstantOverride("separation", 10);
+            _selectionActions.AddChild(row);
+            var portrait = new PanelContainer { CustomMinimumSize = new Vector2(92, 0) };
+            var portraitStyle = new StyleBoxFlat { BgColor = new Color("f2ddb1"), BorderColor = new Color("b48a4e") };
+            portraitStyle.SetBorderWidthAll(1);
+            portraitStyle.SetCornerRadiusAll(12);
+            portrait.AddThemeStyleboxOverride("panel", portraitStyle);
+            row.AddChild(portrait);
+            var text = new VBoxContainer();
+            row.AddChild(text);
+            AddLabel(text, DisplayEntityName(first), 18, new Color("704b35"));
+            AddLabel(text, $"{first.Health}/{first.MaxHealth} HP", 13, new Color("463b2b"));
+            AddSelectionHealthBar(text, first);
+            var actions = new HBoxContainer();
+            _selectionActions.AddChild(actions);
+            AddActionButton(actions, "Construction menu", ShowConstructionMenu);
+        }
+        UpdateSelectionDetails();
+    }
+
+    private void BuildProductionBuildingSelectionPanel(Entity building)
+    {
+        if (!BuildingDefinitions.All.TryGetValue(building.Kind, out var definition)) return;
+        var root = new HBoxContainer();
+        root.AddThemeConstantOverride("separation", 8);
+        _selectionActions.AddChild(root);
+
+        var portrait = new PanelContainer { CustomMinimumSize = new Vector2(92, 0) };
+        var portraitStyle = new StyleBoxFlat { BgColor = new Color("f2ddb1"), BorderColor = new Color("b48a4e") };
+        portraitStyle.SetBorderWidthAll(1);
+        portraitStyle.SetCornerRadiusAll(12);
+        portrait.AddThemeStyleboxOverride("panel", portraitStyle);
+        var portraitContent = new VBoxContainer();
+        portrait.AddChild(portraitContent);
+        portraitContent.AddChild(AddBuildingIllustration(building.Kind));
+        AddLabel(portraitContent, definition.DisplayName, 16, new Color("704b35"));
+        var workers = AddLabel(portraitContent, "", 11, new Color("463b2b"));
+        _selectionUpdates.Add(() => workers.Text = $"{building.AssignedWorkerIds.Count}/{definition.WorkerRequirement} workers");
+        root.AddChild(portrait);
+
+        var recipeColumn = new VBoxContainer();
+        recipeColumn.CustomMinimumSize = new Vector2(195, 0);
+        recipeColumn.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+        root.AddChild(recipeColumn);
+        AddLabel(recipeColumn, "Production", 13, new Color("704b35"));
+        if (definition.Recipes.Count > 0)
+        {
+            var recipe = definition.Recipes[0];
+            var recipeRow = new HBoxContainer();
+            recipeRow.AddThemeConstantOverride("separation", 5);
+            recipeColumn.AddChild(recipeRow);
+            AddLabel(recipeRow, "Needs", 11, new Color("704b35"));
+            foreach (var input in recipe.Inputs.OrderBy(pair => pair.Key))
             {
-                var count = pair.Value.Count(id => _simulation!.Entities.ContainsKey(id));
-                if (count > 0) AddActionButton(groups, $"{pair.Key}  {count}", () =>
+                var card = new VBoxContainer();
+                card.CustomMinimumSize = new Vector2(34, 40);
+                card.AddChild(AddResourceShape(input.Key));
+                var amount = AddLabel(card, "", 11);
+                _selectionUpdates.Add(() =>
+                {
+                    var available = building.Inventory.GetAvailable(input.Key);
+                    amount.Text = $"{available}/{input.Value}";
+                    amount.AddThemeColorOverride("font_color", available >= input.Value ? new Color("463b2b") : new Color("c85b53"));
+                });
+                recipeRow.AddChild(card);
+            }
+            AddLabel(recipeRow, "→", 18, new Color("704b35"));
+            AddLabel(recipeRow, "Makes", 11, new Color("704b35"));
+            foreach (var output in recipe.Outputs.OrderBy(pair => pair.Key))
+            {
+                var card = new VBoxContainer();
+                card.CustomMinimumSize = new Vector2(34, 40);
+                card.AddChild(AddResourceShape(output.Key));
+                AddLabel(card, output.Value.ToString(), 11, new Color("463b2b"));
+                recipeRow.AddChild(card);
+            }
+            AddSelectionProgress(recipeColumn, "Production", () => building.ProductionProgress);
+            var problemLabel = AddLabel(recipeColumn, "", 12);
+            _selectionUpdates.Add(() =>
+            {
+                var problem = !building.IsEnabled ? "Paused" : building.CurrentTask switch
+                {
+                    "MissingWorkers" => "Waiting for workers",
+                    "MissingResources" => "Waiting for resources",
+                    "Operational" => "Operating",
+                    _ => "Ready",
+                };
+                problemLabel.Text = problem;
+                problemLabel.AddThemeColorOverride("font_color",
+                    problem == "Operating" || problem == "Ready" ? new Color("68733a") : new Color("c85b53"));
+            });
+        }
+        else
+        {
+            AddLabel(recipeColumn, "No production recipe", 12, new Color("704b35"));
+            var health = AddLabel(recipeColumn, "", 12, new Color("463b2b"));
+            _selectionUpdates.Add(() => health.Text = $"{building.Health}/{building.MaxHealth} HP");
+            AddSelectionHealthBar(recipeColumn, building);
+        }
+
+        var right = new VBoxContainer();
+        right.CustomMinimumSize = new Vector2(175, 0);
+        root.AddChild(right);
+        if (definition.Recipes.Count > 0)
+        {
+            var priorityLabel = AddLabel(right, "", 11, new Color("704b35"));
+            _selectionUpdates.Add(() => priorityLabel.Text = $"Priority {building.ProductionPriority}");
+            var priority = new HBoxContainer();
+            right.AddChild(priority);
+            AddActionButton(priority, "Low", () => Submit(new SetProductionPriorityCommand(LocalPlayerId, building.Id, 50)));
+            AddActionButton(priority, "Mid", () => Submit(new SetProductionPriorityCommand(LocalPlayerId, building.Id, 100)));
+            AddActionButton(priority, "High", () => Submit(new SetProductionPriorityCommand(LocalPlayerId, building.Id, 200)));
+            AddActionButton(priority, "+10", () => Submit(new SetProductionPriorityCommand(LocalPlayerId, building.Id, Math.Min(1000, building.ProductionPriority + 10))));
+        }
+        if (building.Kind == EntityKind.Barracks)
+        {
+            AddActionButton(right, "Recruit swordsman", () => Submit(new RecruitUnitCommand(LocalPlayerId, building.Id, EntityKind.Swordsman)));
+            AddActionButton(right, "Recruit archer", () => Submit(new RecruitUnitCommand(LocalPlayerId, building.Id, EntityKind.Archer)));
+        }
+        if (definition.Recipes.Count > 0)
+        {
+            var pause = AddActionButton(right, "", () =>
+                Submit(new SetBuildingEnabledCommand(LocalPlayerId, building.Id, !building.IsEnabled)));
+            _selectionUpdates.Add(() => pause.Text = building.IsEnabled ? "Pause [P]" : "Resume [P]");
+        }
+        if (definition.WorkerRequirement > 0)
+            AddActionButton(right, "Assign available worker", () =>
+            {
+                var worker = _simulation!.Entities.Values.OrderBy(entity => entity.Id).FirstOrDefault(entity =>
+                    entity.OwnerPlayerId == LocalPlayerId && entity.Profession == Profession.FreeSettler && entity.AssignedWorkerId is null);
+                if (worker is null)
+                {
+                    SetNotice("No free settler available to assign.");
+                    return;
+                }
+                Submit(new SetWorkforceAssignmentCommand(LocalPlayerId, building.Id, worker.Id));
+            });
+        AddActionButton(right, "Demolish [Del]", () =>
+            Submit(new DemolishBuildingCommand(LocalPlayerId, building.Id)));
+        AddActionButton(right, "Construction menu", ShowConstructionMenu);
+    }
+
+    private void BuildConstructionSelectionPanel(Entity site)
+    {
+        var root = new HBoxContainer();
+        root.AddThemeConstantOverride("separation", 8);
+        _selectionActions.AddChild(root);
+
+        var portrait = new PanelContainer { CustomMinimumSize = new Vector2(92, 0) };
+        var portraitStyle = new StyleBoxFlat { BgColor = new Color("f2ddb1"), BorderColor = new Color("b48a4e") };
+        portraitStyle.SetBorderWidthAll(1);
+        portraitStyle.SetCornerRadiusAll(12);
+        portrait.AddThemeStyleboxOverride("panel", portraitStyle);
+        var portraitContent = new VBoxContainer();
+        portrait.AddChild(portraitContent);
+        var kind = site.ConstructionKind ?? EntityKind.Residence;
+        portraitContent.AddChild(AddBuildingIllustration(kind));
+        AddLabel(portraitContent, BuildingDefinitions.All.TryGetValue(kind, out var definition) ? definition.DisplayName : "Construction", 16, new Color("704b35"));
+        AddLabel(portraitContent, "Building", 12, new Color("463b2b"));
+        root.AddChild(portrait);
+
+        var middle = new VBoxContainer { CustomMinimumSize = new Vector2(195, 0), SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+        root.AddChild(middle);
+        AddSelectionProgress(middle, "Progress", () => site.ConstructionProgress);
+        AddLabel(middle, "Materials", 12, new Color("704b35"));
+        var materials = new HBoxContainer();
+        middle.AddChild(materials);
+        foreach (var cost in (definition?.ConstructionCosts ?? site.ConstructionRemaining).OrderBy(pair => pair.Key))
+        {
+            var card = new VBoxContainer { CustomMinimumSize = new Vector2(48, 48) };
+            card.AddChild(AddResourceShape(cost.Key));
+            var amount = AddLabel(card, "", 12);
+            _selectionUpdates.Add(() =>
+            {
+                var remaining = site.ConstructionRemaining.GetValueOrDefault(cost.Key);
+                amount.Text = $"{cost.Value - remaining}/{cost.Value}";
+                amount.AddThemeColorOverride("font_color", remaining > 0 ? new Color("c85b53") : new Color("463b2b"));
+            });
+            AddLabel(card, "delivered", 9, new Color("704b35"));
+            materials.AddChild(card);
+        }
+        int BuilderCount() => site.AssignedWorkerIds.Count(workerId =>
+            _simulation!.Entities.TryGetValue(workerId, out var worker) && worker.Profession == Profession.Builder);
+        var builderLabel = AddLabel(middle, "", 12, new Color("463b2b"));
+        _selectionUpdates.Add(() => builderLabel.Text = $"{BuilderCount()} builders assigned");
+
+        var right = new VBoxContainer { CustomMinimumSize = new Vector2(175, 0) };
+        root.AddChild(right);
+        var priorityLabel = AddLabel(right, "", 11, new Color("704b35"));
+        _selectionUpdates.Add(() => priorityLabel.Text = $"Priority {site.ConstructionPriority}");
+        var priority = new HBoxContainer();
+        right.AddChild(priority);
+        AddActionButton(priority, "Low", () => Submit(new SetConstructionPriorityCommand(LocalPlayerId, site.Id, 50)));
+        AddActionButton(priority, "Mid", () => Submit(new SetConstructionPriorityCommand(LocalPlayerId, site.Id, 100)));
+        AddActionButton(priority, "High", () => Submit(new SetConstructionPriorityCommand(LocalPlayerId, site.Id, 200)));
+        AddActionButton(priority, "+10", () => Submit(new SetConstructionPriorityCommand(LocalPlayerId, site.Id, Math.Min(1000, site.ConstructionPriority + 10))));
+        var builderButton = AddActionButton(right, "", () =>
+        {
+            if (BuilderCount() > 0)
+                Submit(new SetWorkforceAssignmentCommand(LocalPlayerId, site.Id, null));
+            else
+                AssignBuilder(site.Id);
+        });
+        _selectionUpdates.Add(() => builderButton.Text = BuilderCount() > 0 ? "Release builder" : "Assign builder");
+        AddActionButton(right, "Cancel [Del]", () =>
+            Submit(new CancelConstructionCommand(LocalPlayerId, site.Id)));
+        AddActionButton(right, "Construction menu", ShowConstructionMenu);
+    }
+
+    private void BuildArmySelectionPanel(Entity[] entities, Entity[] army)
+    {
+        _selectionUnitPage = Math.Clamp(_selectionUnitPage, 0, (army.Length - 1) / SelectionPageSize);
+        var groupScroll = new ScrollContainer
+        {
+            CustomMinimumSize = new Vector2(0, 30),
+            HorizontalScrollMode = ScrollContainer.ScrollMode.Auto,
+            VerticalScrollMode = ScrollContainer.ScrollMode.Disabled,
+        };
+        _selectionActions.AddChild(groupScroll);
+        var groups = new HBoxContainer();
+        groupScroll.AddChild(groups);
+        var selectedIds = _selected.ToHashSet();
+        foreach (var pair in _controlGroups.OrderBy(pair => pair.Key))
+        {
+            var count = pair.Value.Count(id => _simulation!.Entities.ContainsKey(id));
+            if (count > 0)
+            {
+                var button = AddActionButton(groups, $"{pair.Key}  {count}", () =>
                 {
                     _selected.Clear();
                     _selected.AddRange(pair.Value.Where(id => _simulation!.Entities.ContainsKey(id)).Distinct());
                     RefreshSelection();
                 });
+                button.CustomMinimumSize = new Vector2(48, 27);
+                _selectionUpdates.Add(() =>
+                {
+                    var liveCount = pair.Value.Count(id => _simulation!.Entities.ContainsKey(id));
+                    button.Text = $"{pair.Key}  {liveCount}";
+                    button.Disabled = liveCount == 0;
+                });
+                if (pair.Value.Any(selectedIds.Contains)) button.Modulate = new Color("e7c66a");
             }
         }
-        var actionGrid = new GridContainer { Columns = 3 };
-        actionGrid.AddThemeConstantOverride("h_separation", 5);
-        actionGrid.AddThemeConstantOverride("v_separation", 3);
-        _selectionActions.AddChild(actionGrid);
-        var building = entities.FirstOrDefault(entity => entity.OwnerPlayerId == LocalPlayerId && entity.Kind == EntityKind.Barracks);
-        if (building is not null)
+        groupScroll.Visible = groups.GetChildCount() > 0;
+
+        var root = new HBoxContainer();
+        root.AddThemeConstantOverride("separation", 8);
+        _selectionActions.AddChild(root);
+        var unitColumn = new VBoxContainer();
+        unitColumn.CustomMinimumSize = new Vector2(150, 0);
+        unitColumn.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+        root.AddChild(unitColumn);
+        AddLabel(unitColumn, army.Length == 1 ? DisplayEntityName(army[0]) : $"{army.Length} units", 13, new Color("704b35"));
+        AddSelectionPageControls(unitColumn, army.Length, _selectionUnitPage, page =>
         {
-            AddActionButton(actionGrid, "Recruit swordsman", () => Submit(new RecruitUnitCommand(LocalPlayerId, building.Id, EntityKind.Swordsman)));
-            AddActionButton(actionGrid, "Recruit archer", () => Submit(new RecruitUnitCommand(LocalPlayerId, building.Id, EntityKind.Archer)));
-        }
-        foreach (var selectedBuilding in entities.Where(entity => entity.OwnerPlayerId == LocalPlayerId &&
-                     BuildingDefinitions.All.TryGetValue(entity.Kind, out var def) &&
-                     (def.WorkerRequirement > 0 || def.Recipes.Count > 0)))
+            _selectionUnitPage = page;
+            RefreshSelection();
+        });
+        if (army.Length == 1)
         {
-            if (BuildingDefinitions.All[selectedBuilding.Kind].Recipes.Count > 0)
+            var unit = army[0];
+            var info = AddLabel(unitColumn, "", 11, new Color("463b2b"));
+            _selectionUpdates.Add(() =>
             {
-                AddActionButton(actionGrid, $"Production priority {selectedBuilding.ProductionPriority}  +10", () =>
-                    Submit(new SetProductionPriorityCommand(LocalPlayerId, selectedBuilding.Id,
-                        Math.Min(1000, selectedBuilding.ProductionPriority + 10))));
-            }
-            if (BuildingDefinitions.All[selectedBuilding.Kind].Recipes.Count > 0)
-                AddActionButton(actionGrid, selectedBuilding.IsEnabled ? "Pause [P]" : "Resume [P]", () =>
-                    Submit(new SetBuildingEnabledCommand(LocalPlayerId, selectedBuilding.Id, !selectedBuilding.IsEnabled)));
-            if (BuildingDefinitions.All[selectedBuilding.Kind].WorkerRequirement > 0)
-                AddActionButton(actionGrid, "Assign available worker", () =>
-            {
-                var worker = _simulation!.Entities.Values.OrderBy(e => e.Id).FirstOrDefault(e =>
-                    e.OwnerPlayerId == LocalPlayerId && e.Profession == Profession.FreeSettler && e.AssignedWorkerId is null);
-                Submit(new SetWorkforceAssignmentCommand(LocalPlayerId, selectedBuilding.Id, worker?.Id));
+                var order = unit.AttackTargetId is not null ? "Attacking" : unit.MoveTarget is not null ? "Moving" : unit.CurrentTask ?? "Idle";
+                info.Text = $"{unit.Health}/{unit.MaxHealth} HP\nDamage {UnitDefinitions.All[unit.Kind].AttackDamage}\n{order}";
             });
-            AddActionButton(actionGrid, "Demolish [Del]", () =>
-                Submit(new DemolishBuildingCommand(LocalPlayerId, selectedBuilding.Id)));
+            AddSelectionHealthBar(unitColumn, unit);
         }
-        foreach (var site in entities.Where(entity => entity.OwnerPlayerId == LocalPlayerId &&
-                     entity.Kind == EntityKind.ConstructionSite))
+        var tileScroll = new ScrollContainer
         {
-            AddActionButton(actionGrid, $"Construction priority {site.ConstructionPriority}  +10", () =>
-                Submit(new SetConstructionPriorityCommand(LocalPlayerId, site.Id,
-                    Math.Min(1000, site.ConstructionPriority + 10))));
-            var hasBuilder = site.AssignedWorkerIds.Any(workerId =>
-                _simulation!.Entities.TryGetValue(workerId, out var worker) && worker.Profession == Profession.Builder);
-            if (hasBuilder)
-                AddActionButton(actionGrid, "Release builder", () =>
-                    Submit(new SetWorkforceAssignmentCommand(LocalPlayerId, site.Id, null)));
-            else
-                AddActionButton(actionGrid, "Assign builder", () => AssignBuilder(site.Id));
-            AddActionButton(actionGrid, "Cancel [Del]", () =>
-                Submit(new CancelConstructionCommand(LocalPlayerId, site.Id)));
-        }
-        if (entities.Any(entity => UnitDefinitions.All.ContainsKey(entity.Kind)))
+            CustomMinimumSize = new Vector2(0, 64),
+            HorizontalScrollMode = ScrollContainer.ScrollMode.Auto,
+            VerticalScrollMode = ScrollContainer.ScrollMode.Disabled,
+        };
+        unitColumn.AddChild(tileScroll);
+        var tiles = new HBoxContainer();
+        tiles.AddThemeConstantOverride("separation", 4);
+        tileScroll.AddChild(tiles);
+        foreach (var unit in army.Skip(_selectionUnitPage * SelectionPageSize).Take(SelectionPageSize))
         {
-            AddActionButton(actionGrid, "Stop [S]", StopSelected);
-            AddActionButton(actionGrid, "Focus [F]", FocusSelection);
-            AddActionButton(actionGrid, "Attack-move [A]", () =>
+            var tile = new Button
             {
-                _attackMoveArmed = true;
-                SetNotice("Attack-move armed; right-click a destination.");
-            });
+                Text = "",
+                CustomMinimumSize = new Vector2(60, 55),
+                TooltipText = DisplayEntityName(unit),
+            };
+            tile.Pressed += () =>
+            {
+                _selected.Clear();
+                _selected.Add(unit.Id);
+                RefreshSelection();
+                FocusSelection();
+            };
+            tile.AddThemeStyleboxOverride("normal", ButtonStyle(new Color("fff8ea"), new Color("b48a4e")));
+            var tileContent = new VBoxContainer();
+            tileContent.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
+            tileContent.MouseFilter = Control.MouseFilterEnum.Ignore;
+            tile.AddChild(tileContent);
+            var unitName = AddLabel(tileContent, DisplayEntityName(unit), 9, new Color("704b35"));
+            unitName.ClipText = true;
+            unitName.AutowrapMode = TextServer.AutowrapMode.Off;
+            AddSelectionHealthBar(tileContent, unit, 40);
+            var health = AddLabel(tileContent, "", 9, new Color("463b2b"));
+            _selectionUpdates.Add(() => health.Text = $"{unit.Health}/{unit.MaxHealth}");
+            tiles.AddChild(tile);
         }
-        if (entities.Any(entity => entity.Kind == EntityKind.Priest))
+
+        var orders = new VBoxContainer { CustomMinimumSize = new Vector2(150, 0), SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+        root.AddChild(orders);
+        AddLabel(orders, "Orders", 12, new Color("704b35"));
+        var orderGrid = new GridContainer { Columns = 3 };
+        orders.AddChild(orderGrid);
+        AddActionButton(orderGrid, "Move [M]", () =>
         {
-            var prayerNames = new[] { "Heal [Q]", "Blessing [W]", "Transmute [E]", "Growth [R]", "Courage [T]" };
-            foreach (var prayer in prayerNames)
-                AddActionButton(actionGrid, $"{prayer} — unavailable", () =>
-                    SetNotice("Priest prayer commands are not implemented."));
+            _attackMoveArmed = false;
+            SetNotice("Move armed; right-click a destination.");
+        });
+        AddActionButton(orderGrid, "Attack [A]", () =>
+        {
+            _attackMoveArmed = true;
+            SetNotice("Attack-move armed; right-click a destination.");
+        });
+        AddActionButton(orderGrid, "Stop [S]", StopSelected);
+        AddActionButton(orderGrid, "Hold [H]", () => {}).Disabled = true;
+        AddActionButton(orderGrid, "Patrol [P]", () => {}).Disabled = true;
+        AddActionButton(orderGrid, "Follow [F]", () => {}).Disabled = true;
+        AddActionButton(orders, "Focus [F]", FocusSelection);
+        AddActionButton(orders, "Construction menu", ShowConstructionMenu);
+        AddLabel(orders, "Shift + right-click: attack-move", 10, new Color("704b35")).AutowrapMode = TextServer.AutowrapMode.WordSmart;
+
+        var stanceScroll = new ScrollContainer
+        {
+            CustomMinimumSize = new Vector2(125, 100),
+            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+            HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled,
+            VerticalScrollMode = ScrollContainer.ScrollMode.Auto,
+        };
+        root.AddChild(stanceScroll);
+        var stance = new VBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+        stanceScroll.AddChild(stance);
+        AddLabel(stance, "Stance / Formation", 12, new Color("704b35"));
+        AddActionButton(stance, "Stance unavailable", () => {}).Disabled = true;
+        AddActionButton(stance, "Formation unavailable", () => {}).Disabled = true;
+        if (army.Any(unit => unit.Kind == EntityKind.Priest))
+        {
+            AddLabel(stance, "Prayers unavailable", 12, new Color("c85b53"));
+            foreach (var prayer in new[] { "Heal [Q]", "Blessing [W]", "Transmute [E]", "Growth [R]", "Courage [T]" })
+                AddActionButton(stance, $"{prayer} — unavailable", () => {}).Disabled = true;
         }
+    }
+
+    private static void AddSelectionPageControls(Container parent, int count, int page, Action<int> selectPage)
+    {
+        if (count <= SelectionPageSize) return;
+        var start = page * SelectionPageSize;
+        var shown = Math.Min(SelectionPageSize, count - start);
+        var row = new HBoxContainer();
+        parent.AddChild(row);
+        var previous = AddActionButton(row, "<", () => selectPage(page - 1));
+        previous.CustomMinimumSize = new Vector2(28, 27);
+        previous.SizeFlagsHorizontal = Control.SizeFlags.ShrinkBegin;
+        previous.Disabled = page == 0;
+        var label = AddLabel(row, $"{count - shown} hidden", 10, new Color("704b35"));
+        label.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+        label.AutowrapMode = TextServer.AutowrapMode.Off;
+        label.ClipText = true;
+        label.TooltipText = $"Showing {start + 1}–{start + shown} of {count}";
+        var next = AddActionButton(row, ">", () => selectPage(page + 1));
+        next.CustomMinimumSize = new Vector2(28, 27);
+        next.SizeFlagsHorizontal = Control.SizeFlags.ShrinkEnd;
+        next.Disabled = start + shown == count;
+    }
+
+    private void AddSelectionProgress(Container parent, string label, Func<double> fraction)
+    {
+        var row = new HBoxContainer();
+        parent.AddChild(row);
+        AddLabel(row, label, 11, new Color("704b35"));
+        var bar = AddSelectionBar(row, 60, 10);
+        var value = AddLabel(row, "", 11, new Color("463b2b"));
+        _selectionUpdates.Add(() =>
+        {
+            var current = Math.Clamp(fraction(), 0, 1);
+            bar.Value = current * 100;
+            value.Text = $"{current:P0}";
+        });
+    }
+
+    private void AddSelectionHealthBar(Container parent, Entity entity, int width = 60)
+    {
+        var bar = AddSelectionBar(parent, width, 8);
+        var fill = new StyleBoxFlat();
+        fill.SetCornerRadiusAll(3);
+        bar.AddThemeStyleboxOverride("fill", fill);
+        _selectionUpdates.Add(() =>
+        {
+            var fraction = entity.MaxHealth > 0 ? (float)entity.Health / entity.MaxHealth : 0f;
+            bar.Value = Math.Clamp(fraction, 0f, 1f) * 100;
+            fill.BgColor = fraction > 0.5f ? new Color("68733a") : fraction > 0.25f ? new Color("d2a45d") : new Color("c85b53");
+        });
+    }
+
+    private static ProgressBar AddSelectionBar(Container parent, int width, int height)
+    {
+        var track = new ProgressBar
+        {
+            CustomMinimumSize = new Vector2(width, height),
+            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+            SizeFlagsVertical = Control.SizeFlags.ShrinkCenter,
+            ShowPercentage = false,
+        };
+        var trackStyle = new StyleBoxFlat { BgColor = new Color("ded0b1") };
+        trackStyle.SetCornerRadiusAll(4);
+        track.AddThemeStyleboxOverride("background", trackStyle);
+        var fill = new StyleBoxFlat { BgColor = new Color("8e7b42") };
+        fill.SetCornerRadiusAll(3);
+        track.AddThemeStyleboxOverride("fill", fill);
+        parent.AddChild(track);
+        return track;
+    }
+
+    private void UpdateSelectionDetails()
+    {
+        foreach (var update in _selectionUpdates) update();
     }
 
     private void Submit(IGameCommand command)
@@ -2389,6 +2776,8 @@ public partial class Main : Node
     {
         var button = AddButton(parent, text, action);
         button.CustomMinimumSize = new Vector2(0, 27);
+        button.ClipText = true;
+        button.TooltipText = text;
         button.AddThemeFontSizeOverride("font_size", 11);
         return button;
     }
@@ -2438,6 +2827,7 @@ public partial class Main : Node
             var selected = _selected.Where(_simulation.Entities.ContainsKey).Select(id => _simulation.Entities[id])
                 .OrderBy(entity => entity.Id);
             _selectionLabel.Text = DescribeSelectionGroup(selected.ToArray());
+            UpdateSelectionDetails();
         }
         if (_managementOverlay is not null && (_managementRefreshTick < 0 || _simulation.Tick - _managementRefreshTick >= 4))
         {
@@ -2617,6 +3007,7 @@ public partial class Main : Node
         _topGoods = null;
         _topGoodsSignature = "";
         _selectionActions = null;
+        _selectionUpdates.Clear();
         _contextContent = null;
         _buildPanel = null;
         _selectionPanel = null;

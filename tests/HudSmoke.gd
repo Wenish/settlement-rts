@@ -36,6 +36,16 @@ func find_category(node: Node, name: String) -> Button:
 	return null
 
 
+func find_spinbox(node: Node) -> SpinBox:
+	if node is SpinBox and node.is_visible_in_tree():
+		return node
+	for child in node.get_children():
+		var found := find_spinbox(child)
+		if found != null:
+			return found
+	return null
+
+
 func press_key(keycode: Key, ctrl := false) -> void:
 	var event := InputEventKey.new()
 	event.keycode = keycode
@@ -98,6 +108,18 @@ func run_smoke() -> void:
 	if not check(contrast_ratio(seed_label.get_theme_color("font_color"), Color("f6e7c8")) >= 4.5,
 			"Skirmish labels are unreadable on parchment"):
 		return
+	var preview := scene.find_child("MenuDesign_MapPreview", true, false) as TextureRect
+	var seed_input := find_spinbox(scene)
+	if not check(preview != null and preview.texture != null and seed_input != null,
+			"Generated map preview missing"):
+		return
+	var original_seed := seed_input.value
+	var original_map := preview.texture.get_image().get_data()
+	seed_input.value = original_seed + 1
+	if not check(preview.texture.get_image().get_data() != original_map,
+			"Map preview did not update for the selected seed"):
+		return
+	seed_input.value = original_seed
 	var back := find_button(scene, "Back", true)
 	if not check(back != null, "Skirmish back button missing"):
 		return
@@ -147,10 +169,23 @@ func run_smoke() -> void:
 	var camera: Camera3D = scene.get_node("World/RTSCamera")
 	click_at(camera.unproject_position(Vector3(6, 0, 6)))
 	await process_frame
-	if not check(find_label(scene, "Headquarters") != null, "Clicking the headquarters did not show selection"):
+	var headquarters := find_label(scene, "Headquarters")
+	if not check(headquarters != null, "Clicking the headquarters did not show selection"):
+		return
+	var selection_panel: Control = headquarters.get_parent().get_parent()
+	var selected_action := find_button(scene, "Demolish [Del]", true)
+	var settlers_panel: Control = find_label(scene, "Settlers").get_parent().get_parent()
+	if not check(selected_action != null and
+			selection_panel.get_global_rect().end.x <= settlers_panel.get_global_rect().position.x and
+			selected_action.get_global_rect().end.x <= selection_panel.get_global_rect().end.x and
+			selected_action.get_global_rect().end.y <= selection_panel.get_global_rect().end.y,
+			"Selected-building controls overflow their panel"):
 		return
 	if not check(find_button(scene, "Pause [P]", true) == null,
 			"Headquarters incorrectly offers production pause"):
+		return
+	if not check(find_button(selection_panel, "Low", true) == null,
+			"Headquarters incorrectly offers production priority"):
 		return
 	press_key(KEY_1, true)
 	var build := find_button(scene, "Build", true)
@@ -204,7 +239,7 @@ func run_smoke() -> void:
 	if not check(food_category != null and settlers_label != null, "HUD panels missing"):
 		return
 	var build_panel: Control = food_category.get_parent().get_parent().get_parent()
-	var settlers_panel: Control = settlers_label.get_parent().get_parent()
+	settlers_panel = settlers_label.get_parent().get_parent()
 	if not check(map_panel.get_global_rect().end.x <= build_panel.get_global_rect().position.x and
 			build_panel.get_global_rect().end.x <= settlers_panel.get_global_rect().position.x and
 			last_choice.get_global_rect().end.x <= build_panel.get_global_rect().end.x and
@@ -300,6 +335,42 @@ func run_smoke() -> void:
 	press_key(KEY_ESCAPE)
 	await process_frame
 	if not check(find_label(scene, "Placement cancelled.") != null, "Placement cancellation notice missing"):
+		return
+
+	press_key(KEY_Q)
+	await process_frame
+	press_key(KEY_A)
+	await process_frame
+	var site_position := Vector2(-1, -1)
+	for x in range(1, 15):
+		for y in range(1, 15):
+			var point := camera.unproject_position(Vector3(x + 0.25, 0, y + 0.25))
+			if not Rect2(Vector2.ZERO, Vector2(root.size)).has_point(point):
+				continue
+			click_at(point)
+			await process_frame
+			if find_label(scene, "site placed") != null:
+				site_position = Vector2(x, y)
+				break
+		if site_position.x >= 0:
+			break
+	if not check(site_position.x >= 0, "Could not place a residence with mouse input"):
+		return
+	click_at(camera.unproject_position(Vector3(site_position.x + 1, 0, site_position.y + 1)))
+	await process_frame
+	var cancel_site := find_button(scene, "Cancel [Del]", true)
+	if not check(cancel_site != null and find_button(scene, "Assign builder", true) != null,
+			"Construction-site commands are missing"):
+		return
+	var site_selection := cancel_site.get_parent().get_parent().get_parent().get_parent().get_parent() as Control
+	if not check(site_selection.get_global_rect().end.x <= settlers_panel.get_global_rect().position.x and
+			cancel_site.get_global_rect().end.y <= site_selection.get_global_rect().end.y,
+			"Construction-site controls overflow their panel"):
+		return
+	click(cancel_site)
+	await process_frame
+	if not check(find_button(scene, "Cancel [Del]", true) == null,
+			"Construction cancellation did not update selection"):
 		return
 
 	var match_label := find_label(scene, "people")

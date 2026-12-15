@@ -2,7 +2,7 @@
 
 Status: active
 Created: 2026-12-15 · Updated: 2026-12-15
-Next step: Execute WP-10 for selected-building, construction and unit panels, then integrate and verify all screens in WP-8.
+Next step: When work resumes, continue WP-8: compare rendered screens against the exports, starting with H03–H06, and address remaining visual differences. The current buildable checkpoint is intentionally paused at the user's request.
 
 ## Goal
 
@@ -186,12 +186,28 @@ Result:
 - Leftover: rendered comparison against H08-H13 exports was not available in headless verification; unsupported distribution, tool production, workforce quotas, storage preferences and recruitment remain unavailable.
 - Integration corrected invalid duplicate child insertion, avoided misidentifying Logs as no input, showed only actual recipe connections and damage rather than invented attack state, and rendered H08–H12 without Godot errors.
 
-### WP-10 Match selected-state HUD panels [ ]
+### WP-10 Match selected-state HUD panels [x]
 Agent: task-worker
 Files: `client/scripts/Main.cs`, HUD-specific assets, and this handoff. Do not edit pre-game files or tests.
 Do: Compare H03–H06 with the current selected building, construction site, army, and individual unit panels. Make their layout, hierarchy, icons, health/progress displays and command controls resemble the supplied screens as closely as possible while displaying only authoritative live data. Preserve existing actions and keyboard shortcuts, clearly disable unavailable actions, and do not invent commands, capabilities or values. Keep bottom panels responsive, selection and control groups functional, and only submit simulation commands for gameplay changes.
 Check: Client/root builds and focused selection checks; document exact verification and any unavailable states in this WP.
 Result:
+- Reworked H03–H06 selection layouts in `client/scripts/Main.cs`; compact, scrollable panels preserve selection, groups, and existing actions.
+- Live-bound health, progress, materials, workers, priorities and action states without rebuilding controls each tick; bars now show actual fractions.
+- Removed priority controls on non-production buildings; disabled unsupported orders, stance, formation and prayers; corrected Shift-right-click hint.
+- Restored priority +10, focus and construction-menu actions; multiple selected entities can be focused via selection buttons.
+- Capped army tiles and mixed-selection picker at eight per page, with navigation and hidden count; made construction portrait compact.
+- Worker assignment now reports missing free settlers without submitting a release-all command.
+- Verification at checkpoint: 48/48 solution tests; client and root builds; Godot editor build and headless launch; HudSmoke at 1152×648, 1280×720 and 1920×1080 all passed.
+- HudSmoke exercises headquarters selection and real residence placement, selection and cancellation. Pagination, worker exhaustion, unit/group selection and live-progress changes still need focused interaction tests; rendered comparison remains for WP-8.
+
+## Paused checkpoint
+
+- The skirmish map preview is generated from a separate simulation using the chosen seed and map size; HudSmoke checks that changing the seed changes the preview.
+- The UI is functional and buildable, but exact visual fidelity to all exported screens is not verified. H03–H06 and remaining pre-game states still need rendered comparisons; WP-8 and WP-9 remain open.
+- Unsupported simulation or multiplayer actions remain disabled or labeled unavailable; do not replace them with invented data or behavior.
+- Run smoke tests as `tools/godot/Godot_mono.app/Contents/MacOS/Godot --headless --path . --script tests/HudSmoke.gd -- 1152 648` (and similarly for other viewport sizes). Build `SettlementRTS.csproj` first so Godot uses the current root assembly.
+- The Godot editor regenerates untracked reference-image `.png.import` files under `docs/design/ui/screens/`; remove only those generated files after editor verification.
 
 ## Decisions
 
